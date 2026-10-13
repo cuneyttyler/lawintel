@@ -250,8 +250,9 @@ def _fake_stream_chat(api_key: str, model: str, system: str, messages: list[Mess
     screen — streaming, citation markers, the verification notice —
     without a provider account. Only reachable when settings.AI_FAKE_PROVIDER
     is on, which only the e2e settings do. It answers from the first
-    passage it was given, and misbehaves on request: a question containing
-    "uydur" gets an invented case number, one containing "hata" fails."""
+    passage it was given, in the Markdown real models write, and misbehaves
+    on request: a question containing "uydur" gets an invented case number,
+    one containing "hata" fails, one containing "liste" gets headings and lists."""
     last = messages[-1]['content']
     question = last.rsplit('SORU: ', 1)[-1].rsplit('SON SORU: ', 1)[-1]
     if 'ARAMA SORGUSU' in last:
@@ -261,8 +262,13 @@ def _fake_stream_chat(api_key: str, model: str, system: str, messages: list[Mess
         yield 'Yanıtın ilk kısmı. '
         raise ProviderError('simulated outage', 'unavailable')
     turn = sum(1 for m in messages if m['role'] == 'user')
+    if 'liste' in question.lower():
+        yield '## Kısa cevap\n\nÜç nokta var:\n\n'
+        yield '- **Birinci** nokta [1.1]\n- *İkinci* nokta\n  - Alt nokta\n\n'
+        yield '1. Önce `ihtar` çekilir\n2. Sonra süre beklenir\n\n---\n\nTablo | kullanılmaz\n'
+        return
     yield f'({turn}. soru) Kaynaklara göre '
-    yield 'ilgili hüküm şöyledir [1.1]. '
+    yield '**ilgili hüküm** şöyledir [1.1]. '
     if 'uydur' in question.lower():
         yield 'Ayrıca Yargıtay 2019/4455 E. sayılı kararı da aynı yöndedir. '
     yield 'Ayrıntı için kaynağı inceleyin [1].'

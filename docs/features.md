@@ -82,6 +82,7 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 - **Conversation**: a follow-up question is answered in the context of the earlier turns, and is searched for with the topic of the conversation, not just its own words.
 - **Streaming answer**: a "looking for sources" indicator, then the sources, then the answer as it is written. Input is disabled while an answer is in progress. Sources come from the app's own index; the government sites are searched, with a progress box, only when the index has nothing for the question.
 - **Response mode** selector per question: Sade dil / Hukukçu modu, defaulting to the user setting.
+- **Formatting**: headings, bold, italics, inline code, bullet and numbered lists and horizontal rules in an answer are rendered as such. Anything else a model writes, such as a table, is shown as the characters it wrote.
 - **Citation markers**: each claim ends with a marker such as `2.1` (source 2, passage 1). Clicking one opens that source and highlights the passage. A marker pointing at something the answer was not given is shown struck through in red.
 - **Sources**: each source expands to show the passages that were given to the model, each with "Belgede göster", which opens the document scrolled to that passage and highlighted, plus "Kaynağın tamamını görüntüle". Sources from a synced UYAP document have no page to open.
 - **Citation check** under every grounded answer:

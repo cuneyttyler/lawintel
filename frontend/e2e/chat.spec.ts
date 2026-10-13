@@ -61,6 +61,33 @@ test('an answer arrives with checked citations that lead to the cited passage', 
   await expect(cited).not.toBeEmpty()
 })
 
+test('Markdown in an answer is rendered, not shown as symbols', async ({ page }) => {
+  await ask(page, 'Kira bedeli için bir liste ver')
+  const answer = answers(page).last()
+
+  await expect(answer.getByRole('heading', { name: 'Kısa cevap' })).toBeVisible()
+  await expect(answer.locator('ul > li')).toHaveCount(3)
+  await expect(answer.locator('ol > li')).toHaveText(['Önce ihtar çekilir', 'Sonra süre beklenir'])
+  await expect(answer.locator('strong')).toHaveText('Birinci')
+  await expect(answer.locator('em')).toHaveText('İkinci')
+  await expect(answer.locator('code')).toHaveText('ihtar')
+  await expect(answer.locator('hr')).toHaveCount(1)
+
+  // The marker inside a list item still works as a button.
+  await expect(answer.locator('ul > li').first().getByRole('button', { name: /^Kaynak 1\.1:/ })).toBeVisible()
+
+  // None of the syntax itself is left on screen; what is not Markdown we handle stays as written.
+  const bubble = answer.locator('div.rounded-2xl').first()
+  await expect(bubble).not.toContainText('**')
+  await expect(bubble).not.toContainText('##')
+  await expect(bubble).not.toContainText('`')
+  await expect(bubble).toContainText('Tablo | kullanılmaz')
+
+  // And it survives a reload from storage.
+  await page.reload()
+  await expect(answers(page).last().getByRole('heading', { name: 'Kısa cevap' })).toBeVisible()
+})
+
 test('a follow-up question is answered as part of the same conversation', async ({ page }) => {
   await ask(page, 'Kira bedeli nasıl belirlenir?')
   await expect(answers(page).last()).toContainText('(1. soru)')
