@@ -37,12 +37,36 @@ class User(AbstractUser):
     default_response_mode = models.CharField(
         max_length=20, choices=ResponseMode.choices, default=ResponseMode.PLAIN
     )
+    # Set when the user opens the link sent to their address.
+    email_verified_at = models.DateTimeField(null=True, blank=True)
+    # When the terms of use and the KVKK notice were accepted, and which
+    # version of them (settings.TERMS_VERSION at the time).
+    terms_accepted_at = models.DateTimeField(null=True, blank=True)
+    terms_version = models.CharField(max_length=30, blank=True)
 
     USERNAME_FIELD = 'email'
     REQUIRED_FIELDS = ['username']
 
     def __str__(self):
         return self.email
+
+
+class UsageCounter(models.Model):
+    """How many times a user has used one metered feature in one calendar
+    month (apps.accounts.plans). A new month is simply a new row."""
+
+    user = models.ForeignKey('accounts.User', on_delete=models.CASCADE, related_name='usage')
+    period_start = models.DateField()   # the first day of the month
+    kind = models.CharField(max_length=30)
+    count = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['user', 'period_start', 'kind'], name='usage_one_row_per_user_month_kind'),
+        ]
+
+    def __str__(self):
+        return f'{self.user} {self.period_start:%Y-%m} {self.kind}: {self.count}'
 
 
 class Notification(models.Model):

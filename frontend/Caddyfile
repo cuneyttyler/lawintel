@@ -1,0 +1,27 @@
+# SITE_ADDRESS is the public host name (e.g. hukukasistani.example). With a
+# real name Caddy obtains and renews the certificate itself; the default,
+# localhost, serves a locally trusted one for trying the stack out.
+{$SITE_ADDRESS:localhost} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+
+	@backend path /api/* /admin/* /static/*
+	handle @backend {
+		reverse_proxy web:8000 {
+			# Search progress and chat answers are streamed; do not buffer them.
+			flush_interval -1
+		}
+	}
+
+	handle {
+		root * /srv
+		# The app is a single page: any path that is not a file is the app.
+		try_files {path} /index.html
+		file_server
+	}
+}

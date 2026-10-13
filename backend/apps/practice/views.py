@@ -8,6 +8,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.api.throttling import AddressThrottle
 from apps.rag.models import ChatSession
 
 from . import calculators
@@ -205,9 +206,13 @@ class PetitionTemplateViewSet(viewsets.ReadOnlyModelViewSet):
 
 class CalculatorView(APIView):
     """POST /api/v1/practice/calculators/<key>/ — runs a pure calculator
-    (calculators.py) and saves a FeeCalculation record for the user."""
+    (calculators.py). Open to visitors without an account, so the public
+    site can offer the calculators; a signed-in user's run is also saved as
+    a FeeCalculation record."""
 
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = [AddressThrottle]
+    throttle_scope = 'public'
 
     def post(self, request, key):
         fn = calculators.CALCULATORS.get(key)
@@ -235,5 +240,6 @@ class CalculatorView(APIView):
         except (KeyError, ValueError, TypeError) as exc:
             return Response({'detail': f'Geçersiz girdi: {exc}'}, status=400)
 
-        FeeCalculation.objects.create(owner=request.user, calculator_key=key, inputs=inputs, result=result)
+        if request.user.is_authenticated:
+            FeeCalculation.objects.create(owner=request.user, calculator_key=key, inputs=inputs, result=result)
         return Response(result)

@@ -272,16 +272,28 @@ frontend/src/
 
 No ingestion dashboard, no RAG eval harness yet. This is a real gap before any "trustworthy AI" claim should go in marketing copy, per product.md §12 — the design intent (curated Turkish legal Q&A set with known-correct citations, run against the live pipeline, tracked per release) hasn't changed, it's just not built.
 
-## 10. Infrastructure — 🚧 dev-only today
+## 10. Infrastructure — files written, nothing deployed
 
-Running as two local dev servers (`manage.py runserver`, `npm run dev`), SQLite file DB, no containerization, no CI/CD, no deployed environment. Fine for building against; all of §10 from the previous version of this doc (docker-compose, Postgres, KVKK data-residency review before Phase 2) is still the intended production shape, just not built yet.
+Development runs the Django and Vite processes on the host against PostgreSQL and Redis in containers (root `docker-compose.yml`, `Makefile`). CI (`.github/workflows/ci.yml`) runs lint, a missing-migration check, the backend tests, the retrieval benchmark, the browser tests, the frontend build, and a `deployment` job that builds the production images and starts the stack.
+
+Production is described in [deployment.md](deployment.md): one machine, `deploy/docker-compose.yml`, with Caddy serving the built frontend and proxying the API on the same origin. `config/settings/production.py` takes every secret and host from the environment and stops at startup if one is missing. It has not been run on a real host.
+
+## 10a. Accounts, plans and limits — added 2026-10 (development-plan-v2.md Phase 7)
+
+- **Tokens.** Sign-in is JWT (8-hour access, 14-day rotating refresh). `CHECK_REVOKE_TOKEN` puts a hash of the password in each token, so changing or resetting the password invalidates all of them. The e-mail verification link carries a signed, timestamped `<user id>:<email>` (three days); the reset link uses Django's reset token, which dies once the password changes. Neither is stored.
+- **Allowances** (`apps/accounts/plans.py`). `consume(user, kind)` is the one place a metered action is counted: it locks the user's `UsageCounter` row for the month, refuses with 402 at the limit, and otherwise increments. Callers `refund` when the model produced nothing. The same function refuses an unverified address when `EMAIL_VERIFICATION_REQUIRED` is on. Limits per plan are in `DEFAULT_PLAN_LIMITS`, overridable by the `PLAN_LIMITS` setting; `None` is unlimited.
+- **Rate limits** (`apps/api/throttling.py`). A view names a scope; rates are in `REST_FRAMEWORK['DEFAULT_THROTTLE_RATES']`. `AddressThrottle` counts per address (sign-in endpoints and the public calculators), `ScopedThrottle` per signed-in user. Counters live in the default cache: Redis in production, per-process memory in development, and a cache that stores nothing in tests, where limits therefore never apply unless a test asks. `NUM_PROXIES` must match the number of proxies in front, or everyone shares one address.
+- **Account deletion** removes the user row, and with it by cascade everything it owns; uploaded files are deleted from storage after the transaction commits. Wrong-citation reports are kept with the reporter cleared.
+- **Operations** (`apps/api/tasks.py`, `apps/api/views.py`): the readiness endpoint and the daily digest.
 
 ## 11. Security & compliance notes — partial
 
 - ✅ JWT auth, per-user `ChatSession`/`Document` ownership where applicable.
 - ✅ Adapters identify with a descriptive User-Agent; each external call has a bounded timeout so one slow site can't hang a request indefinitely.
-- 🚧 No rate-limit/circuit-breaker hardening beyond per-call timeouts — fine for on-demand query-time use, not for anything resembling bulk crawling.
-- 🚧 No PII masking before LLM calls yet — becomes required once UYAP case data (Phase 2) enters the RAG pipeline, not before.
+- ✅ Rate limits on sign-in, search and model calls (§10a). The crawler has its own backoff and auto-pause (§6).
+- ✅ Identity numbers, IBANs, phone numbers and e-mail addresses in a user's own documents (UYAP evrak, uploads) are masked before the text goes to an AI provider. Names are not.
+- ✅ Changing a password invalidates existing sessions; account deletion removes the account's data.
+- 🚧 The legal texts are unreviewed drafts, and the basis for sending text to an AI provider abroad is undecided.
 - 🚧 No per-tenant/org-level query scoping yet (Organization model exists but nothing uses it) — required before Phase 3's shared-folder/team features (product.md §8.7) ship.
 
 ## 12. UYAP bridge (Phase 2) — pairing/sync backend ✅, extension partial

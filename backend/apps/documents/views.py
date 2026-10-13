@@ -3,7 +3,9 @@ from django.core.cache import cache
 from django.db.models import QuerySet
 from django.shortcuts import get_object_or_404
 from pgvector.django import CosineDistance
+from apps.accounts import plans
 from apps.api.sse import sse_response
+from apps.api.throttling import ScopedThrottle
 from apps.rag.providers import ProviderError
 from apps.rag.services import ERROR_MESSAGES
 from rest_framework import generics, permissions
@@ -133,6 +135,8 @@ class DocumentSearchView(generics.ListAPIView):
     """
 
     permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [ScopedThrottle]
+    throttle_scope = 'search'
     serializer_class = DocumentListSerializer
     search_flags: dict = {}
 
@@ -170,6 +174,8 @@ class DocumentSearchStreamView(APIView):
     result set and `num_pages` how many pages it makes."""
 
     permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [ScopedThrottle]
+    throttle_scope = 'search'
 
     def get(self, request):
         params = request.query_params
@@ -224,17 +230,26 @@ def _summary_payload(document) -> dict:
 class DocumentSummaryView(APIView):
     """POST /documents/<id>/summary/ — the document's AI summary, generated
     now if it does not have one yet (one model call per document, ever).
-    503 when no AI provider is configured or the provider fails."""
+    Generating one counts against the asker's allowance; reading one that
+    exists does not. 503 when no AI provider is configured or the provider
+    fails."""
 
     permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [ScopedThrottle]
+    throttle_scope = 'ai'
 
     def post(self, request, pk):
         document = get_object_or_404(Document, pk=pk)
+        charged = document.summary_generated_at is None
+        if charged:
+            plans.consume(request.user, plans.AI_DOCUMENT)
         try:
             summarize(document)
-        except NoProviderConfigured:
-            return Response({'detail': 'AI asistanı yapılandırılmamış; özet oluşturulamıyor.'}, status=503)
-        except ProviderError as exc:
+        except (NoProviderConfigured, ProviderError) as exc:
+            if charged:
+                plans.refund(request.user, plans.AI_DOCUMENT)
+            if isinstance(exc, NoProviderConfigured):
+                return Response({'detail': 'AI asistanı yapılandırılmamış; özet oluşturulamıyor.'}, status=503)
             return Response({'detail': ERROR_MESSAGES.get(exc.kind, ERROR_MESSAGES['unknown'])}, status=503)
         return Response(_summary_payload(document))
 

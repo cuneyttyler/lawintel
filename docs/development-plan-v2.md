@@ -302,19 +302,43 @@ Found along the way:
 
 **Goal:** everything a paying public service needs that is not a feature.
 
-- [ ] Account basics: email verification, password reset, password change, account deletion with data removal.
-- [ ] Plans: a subscription model, plan definitions, and a usage counter per user per period.
-- [ ] Quota enforcement on chat, uploads and drafting, with the remaining allowance returned by the API and shown in the UI.
-- [ ] Payment provider integration: checkout, renewal, cancellation, failed payment, invoices. Trial period and discount codes.
-- [ ] Rate limiting on login, registration, search and chat.
-- [ ] Production infrastructure: web, workers, beat, PostgreSQL, Redis, object storage, a staging environment, TLS, a domain.
-- [ ] Deployment pipeline from CI.
-- [ ] Error tracking, uptime monitoring, log retention, and alerts for crawler, sync and provider failures.
-- [ ] Daily database backups and one tested restore.
-- [ ] Public site: landing page, pricing, help, and the calculators usable without login.
-- [ ] Legal texts: terms, privacy policy, KVKK disclosure and consent, cookie notice. A lawyer reviews them.
-- [ ] A "report a wrong citation" action on chat answers, stored for review.
+**Status:** everything that could be built without an outside decision is built and tested (646 backend tests, 46 browser tests). **Nobody can pay yet, nothing is deployed, and the legal texts are unreviewed drafts**: those three wait on decisions listed at the end of this phase.
+
+- [x] **Account basics**: e-mail verification by a mailed link (three days), password reset by a mailed link (single use), password change (signs every other browser out), account deletion with the password re-entered, removing all of the account's data and uploaded files ([accounts/views.py](../backend/apps/accounts/views.py), [accounts/emails.py](../backend/apps/accounts/emails.py)).
+  - [ ] Changing the e-mail address of an account. Not offered.
+  - [ ] No real e-mail has been sent. Tests read the messages from memory or from files.
+- [x] **Plans and usage**: three plans with monthly allowances for chat questions, uploads, AI summaries and analyses, and AI-drafted sections; one counter per user, month and kind ([accounts/plans.py](../backend/apps/accounts/plans.py)). **The allowance numbers are placeholders.**
+  - [ ] A subscription record (start, renewal, cancellation). Belongs with the payment provider; today a plan is a field on the user, changed in the Django admin.
+- [x] **Quota enforcement** on chat, uploads, summaries, upload analysis and drafting: refused with 402 and a message when the allowance is used up, given back when the model produced nothing, shown under Ayarlar and on the pricing page.
+- [ ] **Payment provider**: checkout, renewal, cancellation, failed payment, invoices, trial, discount codes. Not started: needs the provider chosen and a merchant account.
+- [x] **Rate limiting** on login, registration, password reset (per address), search and model calls (per user), and the public calculators, with the refusal worded for the user ([api/throttling.py](../backend/apps/api/throttling.py)). The rates are first guesses.
+- [x] **Production infrastructure, as files**: images for the API and the site, a compose file for web, worker, scheduler, PostgreSQL, Redis and a TLS-terminating proxy, production settings that refuse to start half-configured ([deploy/](../deploy/), [deployment.md](deployment.md)).
+  - [ ] An actual host, domain and mail account. Nothing has been deployed.
+  - [ ] Object storage for uploads (they are on a volume) and a staging environment.
+  - [ ] The images have not been built on a developer machine (disk space); the new `deployment` CI job builds them and starts the stack, and **has not run yet** because this phase is not pushed.
+- [ ] **Deployment pipeline from CI.** Needs the host.
+- [x] **Monitoring, in part**: a readiness endpoint, a daily operations digest e-mailed to admins (failed or stuck crawls, UYAP sync failures, waiting citation reports, a stalled embedding backlog), optional Sentry.
+  - [ ] An uptime monitor, log retention, and alerts on AI-provider failures (those are not recorded anywhere).
+- [x] **Backups**: a backup script (database and uploads, 14 days) and a restore script; the restore was run once against the development database and the row counts matched.
+  - [ ] Scheduled on a real host, copied off the machine, and a restore practised there.
+- [x] **Public site**: front page, plans, help, and the calculators usable without an account.
+- [x] **Legal texts, as drafts**: terms of use, privacy policy and KVKK notice, written to match what the software does, shown with a "draft" notice; registration requires accepting them and records when and which version.
+  - [ ] **Review by a lawyer, and the operator's details.** The texts have placeholders for the company, address, contact, hosting provider and the basis for sending data abroad to the AI provider. The last of those is a real KVKK question, not a formality.
+  - [x] Cookie notice: not needed as built. The app sets no tracking or advertising cookies; the privacy policy says so.
+- [x] **"Report a wrong citation"** under chat answers; the report keeps its own copy of the question, answer and sources and is reviewed in the Django admin.
 - [ ] Review of the deadline rules by a civil-procedure specialist, as `product.md` §12 requires.
+
+Found along the way:
+
+- **Signed-in sessions survived a password change.** Tokens stayed valid until they expired (up to 14 days through refresh). They now carry a hash of the password and die with it.
+- **The profile endpoint accepted a new e-mail address** with no check that the user owned it. The address is now read-only.
+
+Decisions this phase is waiting for:
+
+1. The payment provider (iyzico and PayTR are the usual choices for a Turkish merchant) and the prices.
+2. Where it is hosted, and the domain.
+3. The company details for the legal texts, and a lawyer to review them, in particular the transfer of text to an AI provider abroad.
+4. The mail provider.
 
 **Finished when:** a new user can register, verify, subscribe, hit a quota and cancel, entirely in production.
 

@@ -12,3 +12,7 @@ admin_index_debug.html
 
 # Built by extension/build.mjs
 extension/dist/
+
+# Production configuration and backups (deploy/.env.example is the template)
+deploy/.env
+deploy/backups/

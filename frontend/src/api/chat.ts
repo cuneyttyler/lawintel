@@ -30,6 +30,10 @@ export async function deleteSession(id: string) {
   await client.delete(`/chat/sessions/${id}/`)
 }
 
+export async function reportAnswer(messageId: string, note: string) {
+  await client.post(`/chat/messages/${messageId}/report/`, { note })
+}
+
 export type RetrievalStage = 'db' | 'live'
 
 export interface StreamHandlers {
@@ -110,7 +114,16 @@ export async function streamAsk(
   }
 
   if (!res.ok || !res.body) {
-    handlers.onError?.('Sunucuya bağlanılamadı.')
+    // A refusal the server explains (allowance used up, too many requests,
+    // unverified address) is shown in its own words.
+    let message = 'Sunucuya bağlanılamadı.'
+    try {
+      const body = await res.json()
+      if (typeof body?.detail === 'string') message = body.detail
+    } catch {
+      // not JSON: keep the generic message
+    }
+    handlers.onError?.(message)
     return
   }
 

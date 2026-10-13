@@ -8,6 +8,7 @@ import type { ChatMessage, ChatSession, Citation } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
 import CitationChip from '@/components/CitationChip.vue'
 import MessageBody from '@/components/MessageBody.vue'
+import ReportCitation from '@/components/ReportCitation.vue'
 import SearchProgressSteps from '@/components/SearchProgressSteps.vue'
 
 const props = defineProps<{ id?: string }>()
@@ -75,6 +76,11 @@ function newChat() {
 
 function tempId(prefix: string) {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+/** A message the server has stored has a UUID; one still being written has a temporary id. */
+function isStored(message: ChatMessage) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-/.test(message.id)
 }
 
 function emptyAssistant(citations: Citation[] = []): ChatMessage {
@@ -373,6 +379,9 @@ watch(
               <p class="text-xs font-medium" style="color: var(--color-text-muted)">Kaynaklar:</p>
               <CitationChip v-for="c in msg.citations" :key="c.index" :citation="c" :focus="focusFor(msg, c)" />
             </div>
+
+            <!-- Only for a stored answer that made claims from sources. -->
+            <ReportCitation v-if="isStored(msg) && msg.verification?.status" :message-id="msg.id" />
           </div>
         </div>
 

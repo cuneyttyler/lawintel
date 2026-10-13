@@ -35,7 +35,10 @@ export const useAuthStore = defineStore('auth', () => {
       user.value = await authApi.fetchMe()
       return true
     } catch (e: any) {
-      error.value = e?.response?.data?.detail || 'Giriş başarısız. E-posta veya şifre hatalı.'
+      // 429 carries its own explanation; anything else is a wrong address or password.
+      error.value = e?.response?.status === 429 && e.response.data?.detail
+        ? e.response.data.detail
+        : 'Giriş başarısız. E-posta veya şifre hatalı.'
       return false
     } finally {
       loading.value = false

@@ -18,10 +18,43 @@ const router = createRouter({
       meta: { public: true },
     },
     {
+      path: '/sifremi-unuttum',
+      name: 'forgot-password',
+      component: () => import('@/views/ForgotPasswordView.vue'),
+      meta: { public: true },
+    },
+    {
+      path: '/sifre-sifirla',
+      name: 'reset-password',
+      component: () => import('@/views/ResetPasswordView.vue'),
+      meta: { public: true },
+    },
+    {
+      // Opened from an e-mail, in whatever browser that happens to be.
+      path: '/eposta-dogrula',
+      name: 'verify-email',
+      component: () => import('@/views/VerifyEmailView.vue'),
+      meta: { open: true },
+    },
+    {
+      // The public site. `open` pages are for everyone, signed in or not.
+      path: '/',
+      component: () => import('@/layouts/PublicLayout.vue'),
+      meta: { open: true },
+      children: [
+        { path: '', name: 'landing', component: () => import('@/views/public/LandingView.vue') },
+        { path: 'fiyatlar', name: 'pricing', component: () => import('@/views/public/PricingView.vue') },
+        { path: 'yardim', name: 'help', component: () => import('@/views/public/HelpView.vue') },
+        { path: 'hesaplama', name: 'public-calculators', component: () => import('@/views/CalculatorsView.vue') },
+        { path: 'kosullar', name: 'terms', component: () => import('@/views/public/LegalView.vue'), props: { doc: 'kosullar' } },
+        { path: 'gizlilik', name: 'privacy', component: () => import('@/views/public/LegalView.vue'), props: { doc: 'gizlilik' } },
+        { path: 'kvkk', name: 'kvkk', component: () => import('@/views/public/LegalView.vue'), props: { doc: 'kvkk' } },
+      ],
+    },
+    {
       path: '/',
       component: () => import('@/layouts/AppLayout.vue'),
       children: [
-        { path: '', redirect: { name: 'search' } },
         {
           path: 'arama',
           name: 'search',
@@ -129,6 +162,11 @@ router.beforeEach(async (to) => {
   const auth = useAuthStore()
   await auth.init()
 
+  // Someone signed in who opens the site's front page wants the app.
+  if (to.name === 'landing' && auth.isAuthenticated) {
+    return { name: 'search' }
+  }
+  if (to.meta.open) return true
   if (!to.meta.public && !auth.isAuthenticated) {
     return { name: 'login', query: { redirect: to.fullPath } }
   }

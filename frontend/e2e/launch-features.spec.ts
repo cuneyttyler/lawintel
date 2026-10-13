@@ -14,6 +14,7 @@ test.beforeAll(async ({ browser }) => {
   await page.getByLabel('Kullanıcı adı').fill(account.username)
   await page.getByLabel('E-posta').fill(account.email)
   await page.getByLabel('Şifre').fill(account.password)
+  await page.getByTestId('accept-terms').check()
   await page.getByRole('button', { name: 'Kayıt Ol' }).click()
   await expect(page).toHaveURL(/\/arama/)
   await page.close()

@@ -13,6 +13,15 @@ ANTHROPIC_API_KEY = ''
 # (apps.rag.providers._fake_stream_chat), never a real provider.
 AI_FAKE_PROVIDER = True
 
+# Every browser test registers its own account from the same address.
+REST_FRAMEWORK['DEFAULT_THROTTLE_RATES'] = {  # noqa: F405
+    scope: '10000/min' for scope in REST_FRAMEWORK['DEFAULT_THROTTLE_RATES']  # noqa: F405
+}
+EMAIL_VERIFICATION_REQUIRED = False
+# Written to a file per message, so a browser test can read the link in it.
+EMAIL_BACKEND = 'django.core.mail.backends.filebased.EmailBackend'
+EMAIL_FILE_PATH = BASE_DIR / '.cache' / 'e2e-mail'  # noqa: F405
+
 CORS_ALLOWED_ORIGINS = ['http://localhost:5191', 'http://127.0.0.1:5191']
 # Queued tasks go nowhere: starting a crawl from the browser tests must
 # create the job without a worker ever running it against a real site.

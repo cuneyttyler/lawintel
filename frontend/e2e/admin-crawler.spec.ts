@@ -90,6 +90,7 @@ test('ordinary users cannot reach the admin panel', async ({ page }) => {
   await page.getByLabel('Kullanıcı adı').fill(`plain-${suffix}`)
   await page.getByLabel('E-posta').fill(`plain-${suffix}@example.com`)
   await page.getByLabel('Şifre').fill('uzun-ve-guclu-bir-parola')
+  await page.getByTestId('accept-terms').check()
   await page.getByRole('button', { name: 'Kayıt Ol' }).click()
   await expect(page).toHaveURL(/\/arama/)
 

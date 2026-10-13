@@ -3,10 +3,12 @@ from rest_framework import permissions, viewsets
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.accounts import plans
 from apps.api.sse import sse_response
+from apps.api.throttling import ScopedThrottle
 
 from . import providers
-from .models import AIProviderConfig, ChatMessage, ChatSession
+from .models import AIProviderConfig, ChatMessage, ChatSession, CitationReport
 from .providers import ProviderError
 from .serializers import AIProviderConfigSerializer, ChatSessionDetailSerializer, ChatSessionSerializer
 from .services import stream_answer
@@ -30,6 +32,31 @@ class ChatSessionViewSet(viewsets.ModelViewSet):
 
 
 
+class CitationReportView(APIView):
+    """POST /chat/messages/<id>/report/ {marker?, note?} — the user says an
+    answer cites something wrongly. The answer and its sources are copied
+    into the report, so it can still be reviewed after the chat is deleted."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, message_id):
+        message = get_object_or_404(
+            ChatMessage, id=message_id, session__owner=request.user, role=ChatMessage.Role.ASSISTANT,
+        )
+        question = (
+            message.session.messages.filter(role=ChatMessage.Role.USER, created_at__lte=message.created_at)
+            .order_by('-created_at').values_list('content', flat=True).first() or ''
+        )
+        report = CitationReport.objects.create(
+            reporter=request.user, message=message,
+            marker=str(request.data.get('marker') or '').strip()[:50],
+            note=str(request.data.get('note') or '').strip()[:2000],
+            question=question, answer=message.content, citations=message.citations,
+            verification=message.verification,
+        )
+        return Response({'id': str(report.id)}, status=201)
+
+
 class ChatAskStreamView(APIView):
     """SSE stream for one question in a session:
 
@@ -42,9 +69,16 @@ class ChatAskStreamView(APIView):
     if the provider failed or the client went away mid-answer — whatever
     text had arrived, marked incomplete. A question with no answer text at
     all stores nothing for the assistant.
+
+    Each question counts against the month's allowance (402 when it is used
+    up). It is given back if no answer from the model came of it: nothing
+    relevant was found, no provider is configured, or the provider failed
+    before writing anything.
     """
 
     permission_classes = [permissions.IsAuthenticated]
+    throttle_classes = [ScopedThrottle]
+    throttle_scope = 'ai'
 
     def post(self, request, session_id):
         session = get_object_or_404(ChatSession, id=session_id, owner=request.user)
@@ -52,6 +86,7 @@ class ChatAskStreamView(APIView):
         if not question:
             return Response({'detail': 'question alanı zorunludur.'}, status=400)
         mode = request.data.get('mode') or request.user.default_response_mode
+        plans.consume(request.user, plans.CHAT)
 
         history = [
             {'role': m.role, 'content': m.content}
@@ -66,7 +101,7 @@ class ChatAskStreamView(APIView):
 
         def event_stream():
             yield {'type': 'user_message', 'id': str(user_msg.id)}
-            state = {'text': '', 'citations': [], 'verification': {}, 'complete': False}
+            state = {'text': '', 'citations': [], 'verification': {}, 'complete': False, 'grounded': False}
             saved = []
 
             def save():
@@ -92,7 +127,8 @@ class ChatAskStreamView(APIView):
                         state['text'] += event['text']
                     elif kind == 'done':
                         state.update(text=event['full_text'], citations=event['citations'],
-                                     verification=event.get('verification') or {}, complete=True)
+                                     verification=event.get('verification') or {}, complete=True,
+                                     grounded=bool(event.get('grounded')))
                     elif kind == 'error':
                         state['text'] = event.get('partial', '')
                         # `partial` and `citations` are for this function,
@@ -107,6 +143,8 @@ class ChatAskStreamView(APIView):
                 # Also reached when the client disconnects mid-stream (the
                 # generator is closed) with nothing stored yet.
                 save()
+                if not state['grounded'] and not (state['text'].strip() and not state['complete']):
+                    plans.refund(request.user, plans.CHAT)
             # Outside the `finally`: a generator that yields while being
             # closed raises RuntimeError. Only a still-connected client is told.
             if saved:

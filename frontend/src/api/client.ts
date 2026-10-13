@@ -60,7 +60,10 @@ client.interceptors.response.use(
   async (error) => {
     const original = error.config
     const url: string = original?.url ?? ''
-    const isAuthEndpoint = url.includes('/auth/login') || url.includes('/auth/refresh') || url.includes('/auth/register')
+    // Endpoints where a 401 or a stale token is the caller's business, not a
+    // reason to try refreshing the session.
+    const isAuthEndpoint = ['/auth/login', '/auth/refresh', '/auth/register', '/auth/password-reset', '/auth/verify-email']
+      .some((path) => url.includes(path))
 
     if (error.response?.status === 401 && original && !original._retry && !isAuthEndpoint) {
       original._retry = true
@@ -75,5 +78,19 @@ client.interceptors.response.use(
     return Promise.reject(error)
   },
 )
+
+/** The message a failed request should show: the server's `detail`, or the
+ *  first field error it returned, or `fallback`. */
+export function errorDetail(err: unknown, fallback: string): string {
+  const data = (err as { response?: { data?: unknown } })?.response?.data
+  if (!data || typeof data !== 'object') return fallback
+  const record = data as Record<string, unknown>
+  if (typeof record.detail === 'string') return record.detail
+  for (const value of Object.values(record)) {
+    if (typeof value === 'string') return value
+    if (Array.isArray(value) && typeof value[0] === 'string') return value.join(' ')
+  }
+  return fallback
+}
 
 export default client

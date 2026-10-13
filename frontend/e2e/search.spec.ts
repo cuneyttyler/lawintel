@@ -10,8 +10,8 @@ const account = {
 }
 
 test('register, search for a decision, open it and save it', async ({ page }) => {
-  // An unauthenticated visit is sent to the login page.
-  await page.goto('/')
+  // An unauthenticated visit to the app is sent to the login page.
+  await page.goto('/arama')
   await expect(page).toHaveURL(/\/login/)
 
   // Register.
@@ -19,6 +19,7 @@ test('register, search for a decision, open it and save it', async ({ page }) =>
   await page.getByLabel('Kullanıcı adı').fill(account.username)
   await page.getByLabel('E-posta').fill(account.email)
   await page.getByLabel('Şifre').fill(account.password)
+  await page.getByTestId('accept-terms').check()
   await page.getByRole('button', { name: 'Kayıt Ol' }).click()
 
   // Lands on Karar Arama, signed in, with the sample decisions listed.

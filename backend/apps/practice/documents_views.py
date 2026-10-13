@@ -11,6 +11,8 @@ from rest_framework import mixins, parsers, permissions, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
+from apps.accounts import plans
+from apps.api.throttling import ScopedThrottle
 from apps.documents.serializers import DocumentListSerializer
 from apps.rag.providers import ProviderError
 from apps.rag.services import ERROR_MESSAGES, NoProviderConfigured, generate
@@ -70,6 +72,7 @@ class UploadedDocumentViewSet(
 
     permission_classes = [permissions.IsAuthenticated]
     parser_classes = [parsers.MultiPartParser, parsers.JSONParser]
+    throttle_scope = None   # set per action, on the ones that call the model
 
     def get_queryset(self):
         return UploadedDocument.objects.filter(owner=self.request.user)
@@ -102,6 +105,7 @@ class UploadedDocumentViewSet(
         except UnreadableDocument:
             text, status = '', UploadedDocument.TextStatus.FAILED
 
+        plans.consume(request.user, plans.UPLOAD)
         upload.seek(0)
         document = UploadedDocument.objects.create(
             owner=request.user, matter=matter, original_name=upload.name[:255], size=upload.size,
@@ -114,16 +118,18 @@ class UploadedDocumentViewSet(
         instance.file.delete(save=False)   # the row going must take the stored file with it
         instance.delete()
 
-    @action(detail=True, methods=['post'])
+    @action(detail=True, methods=['post'], throttle_classes=[ScopedThrottle], throttle_scope='ai')
     def analyze(self, request, pk=None):
         """Summary and chronology, generated once and kept."""
         document = self.get_object()
         if document.analyzed_at is None:
             if not document.full_text.strip():
                 return Response({'detail': 'Bu belgenin metni okunamadığı için incelenemiyor.'}, status=400)
+            plans.consume(request.user, plans.AI_DOCUMENT)
             try:
                 reply, _model = generate(ANALYSIS_PROMPT, f'BELGE: {document.title}\n\n{document.full_text[:_ANALYSIS_CHARS]}')
             except (NoProviderConfigured, ProviderError) as exc:
+                plans.refund(request.user, plans.AI_DOCUMENT)
                 return _ai_error(exc)
             document.summary, document.chronology = parse_analysis(reply)
             if not document.summary:
@@ -152,6 +158,7 @@ class DraftViewSet(viewsets.ModelViewSet):
 
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = DraftSerializer
+    throttle_scope = None   # set per action, on the one that calls the model
 
     def get_queryset(self):
         return Draft.objects.filter(owner=self.request.user)
@@ -176,16 +183,18 @@ class DraftViewSet(viewsets.ModelViewSet):
             row['citation_line'] = drafting.citation_line(document)
         return Response({'results': rows})
 
-    @action(detail=False, methods=['post'])
+    @action(detail=False, methods=['post'], throttle_classes=[ScopedThrottle], throttle_scope='ai')
     def draft_section(self, request):
         """An AI-written "AÇIKLAMALAR" section from the facts given, citing
         retrieved precedents, with its references checked."""
         facts = str(request.data.get('facts') or '').strip()
         if len(facts) < 20:
             return Response({'facts': ['Olayı en az birkaç cümleyle anlatın.']}, status=400)
+        plans.consume(request.user, plans.DRAFT_SECTION)
         try:
             return Response(drafting.draft_section(facts, str(request.data.get('request') or '')))
         except (NoProviderConfigured, ProviderError) as exc:
+            plans.refund(request.user, plans.DRAFT_SECTION)
             return _ai_error(exc)
 
     @action(detail=True, methods=['get'])

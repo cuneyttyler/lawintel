@@ -7,11 +7,14 @@ import { useAuthStore } from '@/stores/auth'
 const email = ref('')
 const username = ref('')
 const password = ref('')
+const acceptTerms = ref(false)
 const auth = useAuthStore()
 const router = useRouter()
 
 async function onSubmit() {
-  const ok = await auth.register({ email: email.value, username: username.value, password: password.value })
+  const ok = await auth.register({
+    email: email.value, username: username.value, password: password.value, accept_terms: acceptTerms.value,
+  })
   if (ok) router.push('/')
 }
 </script>
@@ -62,6 +65,14 @@ async function onSubmit() {
             style="border-color: var(--color-border); background: var(--color-bg)"
           />
         </div>
+
+        <label class="flex items-start gap-2 text-xs" style="color: var(--color-text-muted)">
+          <input v-model="acceptTerms" type="checkbox" required class="mt-0.5" data-testid="accept-terms" />
+          <span>
+            <router-link to="/kosullar" target="_blank" class="underline">Kullanım Koşulları</router-link>'nı kabul ediyorum;
+            <router-link to="/kvkk" target="_blank" class="underline">KVKK Aydınlatma Metni</router-link>'ni okudum.
+          </span>
+        </label>
 
         <p v-if="auth.error" class="text-sm" style="color: var(--color-danger)">{{ auth.error }}</p>
 

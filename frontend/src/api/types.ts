@@ -8,6 +8,27 @@ export interface User {
   default_response_mode: 'plain' | 'professional'
   organization: string | null
   is_staff: boolean
+  email_verified: boolean
+}
+
+export interface UsageItem {
+  kind: string
+  label: string
+  used: number
+  /** null: no limit on this plan. */
+  limit: number | null
+}
+
+export interface Usage {
+  plan: User['tier']
+  period_start: string
+  renews_on: string
+  items: UsageItem[]
+}
+
+export interface PlanCatalogue {
+  kinds: { kind: string; label: string }[]
+  plans: { key: string; limits: Record<string, number | null> }[]
 }
 
 export interface Country {

@@ -115,6 +115,11 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'apps.search.tasks.embed_pending_documents',
         'schedule': 120.0,
     },
+    # 07:30: what went wrong in the last day, e-mailed to ADMINS if anything did.
+    'operations-digest': {
+        'task': 'apps.api.tasks.send_operations_digest',
+        'schedule': crontab(hour=7, minute=30),
+    },
     # 08:00 Istanbul time: deadline reminders for the day.
     'deadline-reminders': {
         'task': 'apps.practice.tasks.send_deadline_reminders',
@@ -154,12 +159,31 @@ REST_FRAMEWORK = {
     ),
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 20,
+    'EXCEPTION_HANDLER': 'apps.api.exceptions.exception_handler',
+    # Per scope; a view opts in by naming one (apps/api/throttling.py).
+    # login, register, password_reset and public are counted per address,
+    # the rest per signed-in user.
+    'DEFAULT_THROTTLE_RATES': {
+        'login': '10/min',
+        'register': '10/hour',
+        'password_reset': '5/hour',
+        'public': '30/min',
+        'search': '60/min',
+        'ai': '20/min',
+    },
+    # How many reverse proxies sit in front of the app, so the client's own
+    # address is read from X-Forwarded-For. None trusts the header as sent.
+    'NUM_PROXIES': int(os.environ['NUM_PROXIES']) if os.environ.get('NUM_PROXIES') else None,
 }
 
 SIMPLE_JWT = {
     'ACCESS_TOKEN_LIFETIME': timedelta(hours=8),
     'REFRESH_TOKEN_LIFETIME': timedelta(days=14),
     'ROTATE_REFRESH_TOKENS': True,
+    # A token carries a hash of the password it was issued under and is
+    # refused once the password changes: changing or resetting a password
+    # signs every other browser out.
+    'CHECK_REVOKE_TOKEN': True,
 }
 
 # --- CORS (Vue dev server) ---
@@ -233,8 +257,25 @@ EMAIL_PORT = int(os.environ.get('EMAIL_PORT', '587'))
 EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', '')
 EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')
 EMAIL_USE_TLS = _env_flag('EMAIL_USE_TLS', True)
+# Who is told when something needs attention: the daily operations digest
+# (apps.api.tasks) and Django's own error e-mails.
+ADMINS = [address.strip() for address in os.environ.get('ADMIN_EMAILS', '').split(',') if address.strip()]
+SERVER_EMAIL = os.environ.get('SERVER_EMAIL', os.environ.get('DEFAULT_FROM_EMAIL', 'root@localhost'))
+EMAIL_SUBJECT_PREFIX = '[Hukuk Asistanı] '
 DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', 'Hukuk Asistanı <no-reply@localhost>')
 # Where links in e-mails point.
+# When on, the AI features refuse an account whose address is unverified.
+# Off by default because it is only fair once e-mail is really delivered;
+# production.py turns it on.
+EMAIL_VERIFICATION_REQUIRED = os.environ.get('EMAIL_VERIFICATION_REQUIRED', 'false').lower() == 'true'
+
+# The version of the terms and the KVKK notice a new account accepts,
+# stored on the user. Change it whenever either text changes.
+TERMS_VERSION = '2026-10-taslak'
+
+# Monthly allowances per plan; None uses apps.accounts.plans.DEFAULT_PLAN_LIMITS.
+PLAN_LIMITS = None
+
 FRONTEND_URL = os.environ.get('FRONTEND_URL', 'http://localhost:5181').rstrip('/')
 
 # --- AI Assistant (product.md §5) ---

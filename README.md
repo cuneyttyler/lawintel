@@ -12,6 +12,7 @@ A legal research and practice platform for Turkish lawyers: case-law and legisla
 | [docs/competitive-platforms.md](docs/competitive-platforms.md) | Survey of competing Turkish legal products |
 | [docs/product.md](docs/product.md), [docs/technical.md](docs/technical.md) | Original vision and architecture |
 | [docs/uyap.md](docs/uyap.md), [extension/README.md](extension/README.md) | Testing and finishing the UYAP extension |
+| [docs/deployment.md](docs/deployment.md) | Running it as a public service: containers, backups, monitoring |
 
 ## Prerequisites
 
@@ -43,7 +44,7 @@ make stop
 
 Crawls started from Admin Paneli → Crawler run on the worker. `make dev` does not start the scheduler; run `make beat` for the nightly crawls, the embedding backlog and the 08:00 deadline reminders, or `make embed` to work through the embedding backlog once.
 
-Reminder e-mails are printed to the worker's console unless `EMAIL_BACKEND` and the `EMAIL_*` variables in `backend/.env` point at a real mail server. Uploaded documents are stored under `backend/media/`, which is not in git.
+E-mails (verification, password reset, reminders) are printed to the console of the process that sends them unless `EMAIL_BACKEND` and the `EMAIL_*` variables in `backend/.env` point at a real mail server. Uploaded documents are stored under `backend/media/`, which is not in git.
 
 Open `http://localhost:5181/` and register. The API is at `http://127.0.0.1:5001/api/v1/` and the Django admin at `http://127.0.0.1:5001/admin/`.
 
@@ -86,6 +87,7 @@ backend/     Django + DRF
   tests/     pytest suite and shared factories
 frontend/    Vue 3 + TypeScript + Vite + Pinia + Tailwind
 extension/   UYAP bridge browser extension (Manifest V3); build.mjs makes the release build
+deploy/      production compose file, backup and restore scripts
 docs/        product, planning and reference documents
 scripts/     tunnel helpers
 ```

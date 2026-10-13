@@ -13,7 +13,8 @@ ME = '/api/v1/auth/me/'
 
 
 def _payload(**overrides):
-    return {'email': 'ayse@example.com', 'username': 'ayse', 'password': 'uzun-ve-guclu-bir-parola', **overrides}
+    return {'email': 'ayse@example.com', 'username': 'ayse', 'password': 'uzun-ve-guclu-bir-parola',
+            'accept_terms': True, **overrides}
 
 
 def test_register_creates_a_free_user_and_returns_tokens(api_client):

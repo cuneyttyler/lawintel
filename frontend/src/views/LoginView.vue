@@ -56,6 +56,10 @@ async function onSubmit() {
           />
         </div>
 
+        <p class="text-right text-xs">
+          <router-link to="/sifremi-unuttum" style="color: var(--color-primary)">Şifremi unuttum</router-link>
+        </p>
+
         <p v-if="auth.error" class="text-sm" style="color: var(--color-danger)">{{ auth.error }}</p>
 
         <button

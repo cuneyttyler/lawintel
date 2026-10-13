@@ -1,9 +1,10 @@
 from django.urls import include, path
 
-from .views import health
+from .views import health, ready
 
 urlpatterns = [
     path('health/', health, name='health'),
+    path('health/ready/', ready, name='health-ready'),
     path('auth/', include('apps.accounts.urls')),
     path('notifications/', include('apps.accounts.notification_urls')),
     path('jurisdictions/', include('apps.jurisdictions.urls')),

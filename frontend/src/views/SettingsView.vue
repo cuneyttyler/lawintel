@@ -4,6 +4,8 @@ import { onMounted, ref } from 'vue'
 import { updateMe } from '@/api/auth'
 import * as uyapApi from '@/api/uyap'
 import type { UyapBridgeDevice } from '@/api/types'
+import AccountSettings from '@/components/AccountSettings.vue'
+import DeleteAccount from '@/components/DeleteAccount.vue'
 import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
@@ -72,6 +74,8 @@ onMounted(loadDevices)
         </div>
       </dl>
     </section>
+
+    <AccountSettings />
 
     <section class="mb-6 rounded-xl border p-5" style="border-color: var(--color-border); background: var(--color-surface)">
       <h2 class="mb-1 text-sm font-semibold">AI Sohbet — varsayılan yanıt modu</h2>
@@ -158,5 +162,7 @@ onMounted(loadDevices)
         </li>
       </ul>
     </section>
+
+    <DeleteAccount />
   </div>
 </template>

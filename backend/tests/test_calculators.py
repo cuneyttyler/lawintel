@@ -157,5 +157,6 @@ def test_unknown_calculator(auth_client):
 
 
 @pytest.mark.django_db
-def test_calculators_require_authentication(api_client):
-    assert api_client.post(f'{C}/icra_harci/', {'tutar': 1, 'rate_percent': 1}, format='json').status_code == 401
+def test_calculators_are_open_to_visitors(api_client):
+    # The public site offers them; see test_productization.py for the rest.
+    assert api_client.post(f'{C}/icra_harci/', {'tutar': 1, 'rate_percent': 1}, format='json').status_code == 200

@@ -10,24 +10,37 @@ Local URLs: frontend `http://localhost:5181/`, API `http://127.0.0.1:5001/api/v1
 
 ## 1. Authentication and session
 
-- **Register** (`/register`): username, email, password. It logs you in automatically, and Django password validators apply (minimum length, common password, numeric-only, similar to the email or username).
-- **Login** (`/login`): email and password, with an error message on bad credentials.
+- **Register** (`/register`): username, email, password, and a box accepting the terms of use and the KVKK notice (required; the time and the version accepted are stored). It logs you in automatically, and Django password validators apply (minimum length, common password, numeric-only, similar to the email or username).
+- **E-mail verification**: registering sends a link, valid for three days. Opening it (`/eposta-dogrula`) marks the address verified, in any browser. A forged or expired link says so. Ayarlar shows a notice with "Bağlantıyı yeniden gönder" until the address is verified. In production the AI features refuse an unverified account; in development they do not (`EMAIL_VERIFICATION_REQUIRED`).
+- **Login** (`/login`): email and password, with an error message on bad credentials. After ten attempts in a minute from one address, further attempts are refused for a while, with a message saying how long.
+- **Forgotten password** (`/sifremi-unuttum`): asks for the address and always answers the same way, whether or not it has an account. The mailed link (`/sifre-sifirla`) sets a new password, works once, and signs out every browser.
 - **Redirect after login**: an unauthenticated visit to a protected URL goes to `/login?redirect=…` and returns there after login.
-- **Public-page guard**: logged-in users visiting `/login` or `/register` are sent to search.
+- **Public-page guard**: logged-in users visiting `/login`, `/register` or the front page are sent to search.
 - **Token refresh**: an expired access token (8 hours) is silently refreshed on a 401 and the request retried. The refresh token lasts 14 days.
-- **Session persistence**: tokens live in localStorage, so a reload keeps you logged in. An invalid token clears the session.
+- **Session persistence**: tokens live in localStorage, so a reload keeps you logged in. An invalid token clears the session. Changing or resetting the password invalidates every token issued before it.
 - **Logout**: the "Çıkış" button in the sidebar.
 - **Staff guard**: `/admin/*` routes redirect non-staff users to search, and the "Admin Paneli" nav link is hidden for them.
+
+## 1a. Public site (no account needed)
+
+Source: [PublicLayout.vue](../frontend/src/layouts/PublicLayout.vue)
+
+- **Front page** (`/`): what the product does and what it should not be relied on for.
+- **Planlar** (`/fiyatlar`): the three plans and their monthly allowances, read from the server. No prices and no way to buy: paid plans say they are not open yet.
+- **Hesaplama Araçları** (`/hesaplama`): the same three calculators as in the app, without signing in. Nothing is recorded for a visitor.
+- **Yardım** (`/yardim`): questions and answers.
+- **Kullanım Koşulları, Gizlilik Politikası, KVKK Aydınlatma Metni** (`/kosullar`, `/gizlilik`, `/kvkk`): each carries a notice that it is an unreviewed draft, and has placeholders for the operator's details.
+- The header shows "Giriş yap" and "Ücretsiz dene", or "Uygulamaya git" when signed in.
 
 ## 2. App shell
 
 Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 
-- Left nav with seven items (Karar Arama, Mevzuat Arama, AI Sohbet, Dosyalarım, Kütüphane, Görevler, Hesaplama Araçları), plus Admin Paneli (staff only) and Ayarlar.
+- Left nav with nine items (Karar Arama, Mevzuat Arama, AI Sohbet, Dosyalarım, Belgelerim, Dilekçeler, Kütüphane, Görevler, Hesaplama Araçları), plus Admin Paneli (staff only) and Ayarlar. On a phone the nav is a drawer opened from a top bar.
 - Active-item highlighting. "Dosyalarım" stays active on the matter detail page.
 - **Bildirimler** entry with a red badge showing the number of unread notifications, refreshed every two minutes.
 - User footer showing an initials avatar, email and tier label (Ücretsiz / Pro / Kurumsal).
-- `/` redirects to `/arama`.
+- `/` is the public front page; signed in, it redirects to `/arama`.
 
 ## 3. Karar Arama (`/arama`)
 
@@ -89,6 +102,8 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 - **Formatting**: headings, bold, italics, inline code, bullet and numbered lists and horizontal rules in an answer are rendered as such. Anything else a model writes, such as a table, is shown as the characters it wrote.
 - **Citation markers**: each claim ends with a marker such as `2.1` (source 2, passage 1). Clicking one opens that source and highlights the passage. A marker pointing at something the answer was not given is shown struck through in red.
 - **Sources**: each source expands to show the passages that were given to the model, each with "Belgede göster", which opens the document scrolled to that passage and highlighted, plus "Kaynağın tamamını görüntüle". Sources from a synced UYAP document have no page to open.
+- **Monthly allowance**: each answered question counts against the plan's allowance. A question that got no answer from the model (nothing relevant found, no provider, a failure before any text) is not counted. When the allowance is used up, the question is refused with a message saying so.
+- **"Hatalı atıf bildir"** under a stored answer that made claims from sources: a short form; the answer, the question and the sources are sent for review, and a confirmation replaces the link.
 - **Citation check** under every grounded answer:
   - a note that the markers, case numbers, law numbers and article numbers in the answer were found in the sources, with a reminder that this does not mean the source was interpreted correctly; or
   - a warning listing each reference that was not found in the sources.
@@ -170,6 +185,10 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 ## 11. Ayarlar (`/ayarlar`)
 
 - Account info: email and plan.
+- **Verification notice** while the address is unverified, with a resend button.
+- **Bu ayki kullanım**: used and allowed for each metered feature (AI Sohbet questions, uploads, AI summaries and analyses, AI-drafted sections), a bar for each, and the date the allowance renews.
+- **Şifre değiştir**: current and new password. A wrong current password or a weak new one is refused with the reason. Other browsers are signed out; this one stays signed in.
+- **Hesabı sil** at the bottom: asks for the password, then removes the account with its matters, library, tasks, chats, drafts, uploads and UYAP connection, and returns to the front page. Not reversible.
 - Default AI response mode: save, with a "Kaydedildi ✓" confirmation.
 - **UYAP Bağlantısı**:
   - create a device token, shown once with a "Kapat" button;
@@ -246,6 +265,10 @@ Source: [extension/](../extension/)
 - **Upload limits**: `UPLOAD_MAX_BYTES` (15 MB). `SIMILAR_DOCUMENTS_MAX_DISTANCE` (0.12) sets how close a decision must be to count as similar.
 - **Paginated search**: `GET /documents/`, the non-streaming variant.
 - **Vekalet calculator** with custom brackets.
+- **Allowances and limits**: `GET /auth/usage/`, `GET /auth/plans/` (public). A used-up allowance answers 402 with `code: quota_exceeded`; an unverified address, where verification is required, 403 with `code: email_unverified`; a rate limit 429 with `code: throttled` and `retry_after` seconds.
+- **Rate limits** (per minute unless stated): login 10, registration 10 an hour, password reset 5 an hour, public calculators 30, all per address; search 60 and model calls 20, per user.
+- **Citation reports**: `POST /chat/messages/<id>/report/`; reviewed in Django admin under "Citation reports".
+- **Operations**: `GET /health/ready/` (database and cache; 503 when either fails), and a daily digest e-mailed to `ADMIN_EMAILS` when something needs attention ([deployment.md](deployment.md)).
 - **Reference and health endpoints**: `GET /health/`, `/jurisdictions/countries/`, `/jurisdictions/sources/`, `/uyap/case-files/`.
 - **Data isolation**: matters, links, folders, library items, deadlines, chat sessions, devices and case files are all filtered to the owner. A write that refers to another user's object (a chat scoped to their matter, a deadline on their matter, an item in their folder) is rejected with 400. Covered by `backend/tests/test_isolation.py`.
 - **Search switches**: `LIVE_SEARCH_ENABLED=false` and `EMBEDDINGS_ENABLED=false` in the environment turn off live government-site search and the semantic leg; search and chat then use the local full-text index alone. `SEARCH_MIN_LOCAL_RESULTS` sets how few local results trigger an automatic live search (default 1).
@@ -259,7 +282,11 @@ Source: [extension/](../extension/)
 ## Known gaps
 
 - **The extension has never been shown to read UYAP.** Its one UYAP call is written from the portal's code, not from a captured request, and it makes none of the per-dosya calls. Everything downstream of it (matters, hearing tasks, notifications, document text, chat over a matter) works and is tested by pushing data to the sync API directly; `seed_demo_uyap_data` does the same for a demo.
-- **E-mail is not connected to a provider.** Deadline reminders are written and tested, but the default backend only prints them. UYAP notifications are in-app only.
+- **There is no way to pay.** Plans and allowances are enforced, but a plan is changed only by a staff member in Django admin. The allowance numbers are placeholders.
+- **Nothing is deployed.** The deployment files exist and are exercised by CI; no host, domain or mail provider has been used.
+- **The legal texts are drafts**, unreviewed and with placeholders for the operator.
+- **E-mail is not connected to a provider.** Verification, password reset, deadline reminders and the operations digest are written and tested, but in development they are only printed. UYAP notifications are in-app only.
+- **An account's e-mail address cannot be changed.**
 - **UDF export is unverified.** The file has never been opened in UYAP Doküman Editörü. Word export is the dependable one.
 - **Scanned documents cannot be read.** There is no OCR; an upload without a text layer is stored but cannot be summarised, searched against or asked about.
 - **The model-written features have only been run against the test stand-in**: decision summaries, upload analysis and drafted petition sections work mechanically, and their quality with a real provider has not been assessed.

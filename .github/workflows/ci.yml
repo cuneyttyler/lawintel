@@ -134,3 +134,36 @@ jobs:
       - run: npm ci
       - name: Type-check and build
         run: npm run build
+
+  # Builds the two production images and starts the whole stack from
+  # deploy/docker-compose.yml, then asks it for the front page and the
+  # readiness check through the proxy. Catches a Dockerfile or production
+  # setting that no longer works before a deployment does.
+  deployment:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: deploy
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write a throwaway configuration
+        run: |
+          cat > .env <<ENV
+          SITE_ADDRESS=localhost
+          DJANGO_SECRET_KEY=$(python3 -c "import secrets; print(secrets.token_urlsafe(64))")
+          POSTGRES_PASSWORD=ci-only-password
+          EMAIL_HOST=localhost
+          WEB_CONCURRENCY=1
+          ENV
+      - name: Build and start
+        run: docker compose up -d --build --wait --wait-timeout 600
+      - name: The site and the API answer through the proxy
+        run: |
+          curl --fail --silent --show-error --insecure https://localhost/api/v1/health/ready/
+          curl --fail --silent --show-error --insecure https://localhost/ | grep -q '<div id="app">'
+          curl --fail --silent --show-error --insecure https://localhost/fiyatlar | grep -q '<div id="app">'
+          curl --fail --silent --show-error --insecure --output /dev/null https://localhost/admin/login/
+          curl --fail --silent --show-error --insecure https://localhost/api/v1/auth/plans/
+      - name: Logs
+        if: failure()
+        run: docker compose logs --tail 200

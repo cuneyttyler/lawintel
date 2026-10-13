@@ -114,3 +114,36 @@ class ChatMessage(models.Model):
 
     def __str__(self):
         return f'{self.role}: {self.content[:40]}'
+
+
+class CitationReport(models.Model):
+    """A user's report that an answer cites something wrongly. Holds its
+    own copy of the question, answer and sources: the chat it came from may
+    be deleted, and the account with it, before anyone reviews this."""
+
+    class Status(models.TextChoices):
+        OPEN = 'open', 'Açık'
+        CONFIRMED = 'confirmed', 'Doğrulandı'
+        REJECTED = 'rejected', 'Reddedildi'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    reporter = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='citation_reports'
+    )
+    message = models.ForeignKey(ChatMessage, null=True, blank=True, on_delete=models.SET_NULL, related_name='reports')
+    # The citation marker the report is about (e.g. "2.1"); blank when it is about the answer as a whole.
+    marker = models.CharField(max_length=50, blank=True)
+    note = models.TextField(blank=True)
+    question = models.TextField(blank=True)
+    answer = models.TextField()
+    citations = models.JSONField(default=list, blank=True)
+    verification = models.JSONField(default=dict, blank=True)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.OPEN)
+    review_note = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.marker or "yanıt"}: {self.note[:60]}'
