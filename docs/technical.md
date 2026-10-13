@@ -172,7 +172,7 @@ Every query is answered from our own index. The government sites are searched li
 - the request carries `live=true` (the "Canlı kaynaklarda da ara" button);
 - an esas/karar number lookup with no query text finds nothing locally.
 
-Until October 2026 the live leg ran on every query, which added 6 to 20 seconds, because the index was too thin to trust. Whatever a live search finds is stored, so the same query is local next time. A query that found nothing locally is recorded in `SearchMiss`, and the admin crawler screen can add those queries to a keyword crawl.
+Until October 2026 the live leg ran on every query, which added 6 to 20 seconds, because the index was too thin to trust. Whatever a live search finds is stored, so the same query is local next time. It is not shown for that reason alone: the sites answer a several-word query with loosely related or simply recent decisions (seen with "kira sozlesmesinin guncellenmesi", which brought back a defamation case and tax rulings), so after the fetch the local search is run again and a fetched document appears only if it matches, where its relevance puts it. `live_added` counts those. Chat grounding follows the same rule. A query that found nothing locally is recorded in `SearchMiss`, and the admin crawler screen can add those queries to a keyword crawl.
 
 ### The two local legs
 

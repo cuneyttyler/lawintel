@@ -36,6 +36,8 @@ export interface SearchOutcome {
   fallback: boolean
   /** The government sites were searched for this request. */
   liveSearch: boolean
+  /** How many documents fetched from those sites match the query and are in the results. */
+  liveAdded: number
   /** Embedding similarity contributed to the ranking. */
   semantic: boolean
   /** More documents match than the result set holds. */
@@ -57,6 +59,7 @@ interface SearchStreamEvent {
   num_pages?: number
   fallback?: boolean
   live_search?: boolean
+  live_added?: number
   semantic?: boolean
   more_available?: boolean
 }
@@ -117,6 +120,7 @@ export async function streamSearch(params: SearchParams, handlers: SearchStreamH
             numPages: event.num_pages ?? 1,
             fallback: event.fallback ?? false,
             liveSearch: event.live_search ?? false,
+            liveAdded: event.live_added ?? 0,
             semantic: event.semantic ?? false,
             moreAvailable: event.more_available ?? false,
           })

@@ -70,8 +70,14 @@ const noticeStyle = 'border-color: var(--color-border); background: var(--color-
       </button>
     </div>
 
-    <div v-if="outcome.liveSearch" :class="notice" :style="noticeStyle">
-      Bu arama için mahkemelerin kendi siteleri de tarandı; bulunan yeni belgeler listenin başına eklendi.
+    <div v-if="outcome.liveSearch" :class="notice" :style="noticeStyle" data-testid="live-notice">
+      <template v-if="outcome.liveAdded > 0">
+        Bu arama için mahkemelerin kendi siteleri de tarandı; sorgunuzla eşleşen {{ outcome.liveAdded }} yeni belge
+        bulundu ve alaka sırasına göre sonuçlara eklendi.
+      </template>
+      <template v-else>
+        Bu arama için mahkemelerin kendi siteleri de tarandı; sorgunuzla eşleşen yeni bir belge bulunmadı.
+      </template>
     </div>
     <div v-if="outcome.fallback" :class="notice" :style="noticeStyle">
       Sorgunuzdaki tüm kelimeleri içeren bir belge yok — aşağıdakiler en yakın eşleşmelerdir.

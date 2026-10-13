@@ -11,6 +11,8 @@ from apps.search import retrieval
 from apps.search.models import SearchMiss
 from apps.search.text import query_terms
 
+from apps.documents.models import Document
+
 from .factories import DocumentFactory, SourceFactory
 
 pytestmark = pytest.mark.django_db
@@ -43,16 +45,19 @@ def unit(axis: int, lean: float = 0.0, toward: int = 1) -> list[float]:
 
 @pytest.fixture
 def live(monkeypatch):
-    """Records live-search calls and returns whatever `live.found` holds."""
+    """Records live-search calls and returns whatever `live.found` holds,
+    or what `live.fetch()` creates when the call is made (a document the
+    sites had and we did not)."""
     class Live:
         calls: list = []
         found: list = []
+        fetch = None
 
     def fake(query, **kwargs):
         Live.calls.append(query)
-        return list(Live.found)
+        return Live.fetch() if Live.fetch else list(Live.found)
 
-    Live.calls, Live.found = [], []
+    Live.calls, Live.found, Live.fetch = [], [], None
     monkeypatch.setattr('apps.search.retrieval.live_search_and_ingest', fake)
     return Live
 
@@ -82,16 +87,46 @@ def test_a_query_with_local_matches_never_touches_the_live_sites(auth_client, li
 
 def test_a_query_with_no_local_match_searches_the_live_sites_automatically(auth_client, live):
     DocumentFactory(title='İlgisiz', full_text='trafik kazası')
-    fetched = DocumentFactory(title='Canlıdan gelen', full_text='Haksız işgal tazminatı.')  # no word of the query
-    live.found = [fetched]
+
+    def fetch():
+        # Stored by the live leg while the request runs, as in real use.
+        return [DocumentFactory(title='Canlıdan gelen', full_text='Ecrimisil (haksız işgal tazminatı) talebi.')]
+
+    live.fetch = fetch
 
     events = _events(auth_client.get(STREAM, {'q': 'ecrimisil'}))
 
     assert live.calls == ['ecrimisil']
     assert _stages(events) == ['db', 'live']
     final = events[-1]
-    assert (final['live_search'], final['fallback'], final['count']) == (True, True, 1)
+    assert (final['live_search'], final['live_added'], final['fallback'], final['count']) == (True, 1, False, 1)
     assert final['results'][0]['title'] == 'Canlıdan gelen'
+
+
+def test_what_the_live_sites_return_is_shown_only_if_it_matches_the_query(auth_client, live):
+    """The sites answer a several-word query with loosely related or merely
+    recent decisions. Those are stored, but they are not results."""
+    DocumentFactory(title='Yerel', full_text='Kira sözleşmesinin güncellenmesi talebi.')
+    live.fetch = lambda: [
+        DocumentFactory(title='Alakasız', full_text='Sosyal medya paylaşımı nedeniyle manevi tazminat; davadan feragat.'),
+        DocumentFactory(title='Zayıf', full_text='Kira alacağı nedeniyle icra takibi.'),
+        DocumentFactory(title='İlgili', full_text='Kira sözleşmesinin güncellenmesi ve kira bedelinin uyarlanması.'),
+    ]
+
+    final = _events(auth_client.get(STREAM, {'q': 'kira sozlesmesinin guncellenmesi', 'live': 'true'}))[-1]
+
+    titles = [r['title'] for r in final['results']]
+    assert 'Alakasız' not in titles
+    assert set(titles[:2]) == {'Yerel', 'İlgili'}          # full matches first, wherever they came from
+    assert titles[2:] == ['Zayıf']                         # a partial match ranks as one, not at the top
+    assert (final['live_search'], final['live_added']) == (True, 2)
+    assert Document.objects.filter(title='Alakasız').exists()   # kept in the index all the same
+
+
+def test_live_results_that_do_not_match_leave_an_honest_empty_result(auth_client, live):
+    live.fetch = lambda: [DocumentFactory(title='Alakasız', full_text='Sosyal medya paylaşımı nedeniyle manevi tazminat.')]
+    body = auth_client.get(DOCS, {'q': 'ecrimisil'}).json()
+    assert (body['count'], body['live_search'], body['live_added']) == (0, True, 0)
 
 
 def test_nothing_local_and_nothing_live_is_an_honest_empty_result(auth_client, live):
@@ -121,6 +156,7 @@ def test_live_search_can_be_requested_explicitly(auth_client, live):
     assert final['live_search'] is True and final['fallback'] is False
     assert sorted(r['title'] for r in final['results']) == ['Yeni yayımlanan', 'Yerel']
     assert final['count'] == 2  # the live hit was already indexed: listed once
+    assert final['live_added'] == 0   # ...and so is not counted as new
 
 
 def test_live_search_switch_turns_the_fallback_off(auth_client, live, settings):
@@ -145,9 +181,9 @@ def test_the_threshold_for_going_live_is_configurable(auth_client, live, setting
 
 def test_live_results_obey_the_same_filters(auth_client, live):
     danistay = SourceFactory(key='tr-danistay', name='Danıştay')
-    live.found = [  # neither contains a word of the query, so neither is found locally
-        DocumentFactory(title='Yargıtay kararı', full_text='Haksız işgal tazminatı.'),
-        DocumentFactory(title='Danıştay kararı', full_text='İşgal nedeniyle tazminat.', source=danistay),
+    live.fetch = lambda: [
+        DocumentFactory(title='Yargıtay kararı', full_text='Ecrimisil: haksız işgal tazminatı.'),
+        DocumentFactory(title='Danıştay kararı', full_text='Ecrimisil istemi, işgal nedeniyle tazminat.', source=danistay),
     ]
 
     body = auth_client.get(DOCS, {'q': 'ecrimisil', 'source': 'tr-danistay'}).json()
@@ -404,12 +440,19 @@ def test_chat_grounding_is_local_first_too(live):
 
 
 def test_chat_grounding_goes_live_only_when_the_index_has_nothing(live):
-    fetched = DocumentFactory(title='Canlı', full_text='Haksız işgal tazminatı.')  # no word of the query in it
-    live.found = [fetched]
+    live.fetch = lambda: [
+        DocumentFactory(title='Canlı', full_text='Ecrimisil, haksız işgal tazminatıdır.'),
+        DocumentFactory(title='Alakasız', full_text='Sosyal medya paylaşımı nedeniyle manevi tazminat.'),
+    ]
     events = list(retrieval.retrieve_with_progress('ecrimisil'))
     assert [payload for kind, payload in events if kind == 'progress'] == ['db', 'live']
-    assert [d.title for d in events[-1][1]] == ['Canlı']
+    assert [d.title for d in events[-1][1]] == ['Canlı']       # the unrelated one is not handed to the model
     assert SearchMiss.objects.filter(normalized_query='ecrimisil').exists()
+
+
+def test_chat_grounding_has_nothing_when_the_sites_return_only_unrelated_decisions(live):
+    live.fetch = lambda: [DocumentFactory(title='Alakasız', full_text='Sosyal medya paylaşımı nedeniyle manevi tazminat.')]
+    assert retrieval.retrieve('ecrimisil') == []
 
 
 # --- questions typed in full -------------------------------------------------

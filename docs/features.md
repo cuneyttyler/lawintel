@@ -59,7 +59,7 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 - **Sort toggle**: En alakalı / En yeni. "En yeni" lists matches by decision date.
 - **Direct Esas No / Karar No lookup**: a collapsible section with a "Bul" button. Either field works alone. If the decision is not in the index, the government sites are asked for it.
 - **Local first**: results come from the app's own index. The government sites are searched only when the index has nothing for the query, or when the user clicks "Canlı kaynaklarda da ara".
-- **"Canlı kaynaklarda da ara"**: shown above the results and on the empty state whenever there is query text. It repeats the search and also asks the court sites, which takes several seconds; what they return is stored and listed first.
+- **"Canlı kaynaklarda da ara"**: shown above the results and on the empty state whenever there is query text. It repeats the search and also asks the court sites, which takes several seconds. What they return is stored, but shown only if it matches the query, ranked with everything else: for a query of several words the sites send back loosely related or merely recent decisions. A notice says how many matching new documents were added, or that none were.
 - **Progress**: a plain "Aranıyor…" for a local search; a two-step progress box only while the live sites are being searched.
 - **Result notices**:
   - the result count, shown as "200+ sonuç" when more match than are returned;
@@ -274,7 +274,7 @@ Source: [extension/](../extension/)
 - **Reference and health endpoints**: `GET /health/`, `/jurisdictions/countries/`, `/jurisdictions/sources/`, `/uyap/case-files/`.
 - **Data isolation**: matters, links, folders, library items, deadlines, chat sessions, devices and case files are all filtered to the owner. A write that refers to another user's object (a chat scoped to their matter, a deadline on their matter, an item in their folder) is rejected with 400. Covered by `backend/tests/test_isolation.py`.
 - **Search switches**: `LIVE_SEARCH_ENABLED=false` and `EMBEDDINGS_ENABLED=false` in the environment turn off live government-site search and the semantic leg; search and chat then use the local full-text index alone. `SEARCH_MIN_LOCAL_RESULTS` sets how few local results trigger an automatic live search (default 1).
-- **Search API parameters**: `live=true` forces a live search; `page` selects a page of the stream endpoint. Responses carry `fallback`, `live_search`, `semantic` and `more_available`.
+- **Search API parameters**: `live=true` forces a live search; `page` selects a page of the stream endpoint. Responses carry `fallback`, `live_search`, `live_added`, `semantic` and `more_available`.
 - **Missed searches**: `GET /ingestion/crawl-jobs/missed_searches/` (staff only) lists queries the index had nothing for.
 - **Coverage**: `GET /ingestion/coverage/` (staff only), the data behind the coverage table.
 - **Crawl control**: `POST /ingestion/crawl-jobs/<id>/pause/`, `/resume/`, `/cancel/` (staff only; 409 when the job is not in a state the action applies to).

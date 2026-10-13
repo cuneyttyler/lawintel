@@ -114,7 +114,7 @@ def run_search(params):
 
 
 def _flags(result: dict) -> dict:
-    return {key: result[key] for key in ('fallback', 'live_search', 'semantic', 'more_available')}
+    return {key: result[key] for key in ('fallback', 'live_search', 'live_added', 'semantic', 'more_available')}
 
 
 class DocumentSearchView(generics.ListAPIView):
@@ -130,6 +130,9 @@ class DocumentSearchView(generics.ListAPIView):
     - `fallback`: no document contains every search term; the closest
       matches are shown.
     - `live_search`: the government sites were searched for this request.
+    - `live_added`: how many documents fetched from them match the query
+      and are in the results. What the sites return is not shown unless it
+      matches.
     - `semantic`: embedding similarity contributed to the ranking.
     - `more_available`: more documents match than the result window holds.
     """

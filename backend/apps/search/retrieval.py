@@ -38,7 +38,7 @@ from apps.jurisdictions.models import Source
 
 from .adapters import ADAPTER_REGISTRY, LiveResult
 from .models import SearchMiss
-from .text import extract_keywords, keyword_score, normalize_turkish, query_terms, root_of
+from .text import keyword_score, normalize_turkish, query_terms, root_of
 
 # Wall-clock budgets for the live leg: each phase runs all sources
 # concurrently and gives up on stragglers, so one slow government site
@@ -401,17 +401,6 @@ def live_search_and_ingest(query: str, *, country: str | None = None, limit: int
     return documents
 
 
-def _live_then_local(qs, q: str, country: str | None, limit: int) -> list[Document]:
-    """Runs the live leg, then reads the result back through `qs` so the
-    caller's filters (court, chamber, dates, document type) apply to what
-    was just fetched exactly as they do to everything else."""
-    fetched = live_search_and_ingest(q, country=country, limit=8)
-    if not fetched:
-        return []
-    kept = list(qs.filter(id__in=[d.id for d in fetched]).select_related('source', 'source__country'))
-    return rank_by_keywords(kept, extract_keywords(q))[:limit]
-
-
 # --- pipelines ---------------------------------------------------------------
 
 def search_pipeline(qs, q: str, *, country: str | None = None, sort: str = 'relevance',
@@ -428,10 +417,12 @@ def search_pipeline(qs, q: str, *, country: str | None = None, sort: str = 'rele
 
     Result keys: documents (list, or the QuerySet itself when there is no
     query text), fallback (no document contains every term; closest shown),
-    live_search (the live sites were consulted), semantic (the embedding
+    live_search (the live sites were consulted), live_added (how many
+    documents fetched from them are among the results), semantic (the embedding
     leg contributed), more_available (more matches exist than are returned).
     """
-    result = {'documents': qs, 'fallback': False, 'live_search': False, 'semantic': False, 'more_available': False}
+    result = {'documents': qs, 'fallback': False, 'live_search': False, 'live_added': 0, 'semantic': False,
+              'more_available': False}
 
     if not q:
         if lookup_numbers and settings.LIVE_SEARCH_ENABLED and not qs.exists():
@@ -446,7 +437,32 @@ def search_pipeline(qs, q: str, *, country: str | None = None, sort: str = 'rele
         return
 
     yield ('progress', 'db')
+    result.update(_local_results(qs, q, sort))
 
+    local_count = len(result['documents'])
+    if local_count == 0:
+        record_miss(q, doc_type)
+
+    if settings.LIVE_SEARCH_ENABLED and (live or local_count < settings.SEARCH_MIN_LOCAL_RESULTS):
+        yield ('progress', 'live')
+        result['live_search'] = True
+        fetched = {d.id for d in live_search_and_ingest(q, country=country, limit=8)}
+        if fetched:
+            # What the sites return is not trusted to be relevant: for a
+            # query of several words they answer with loosely related or
+            # simply recent decisions. The fetched documents are in our
+            # index now, so the same search is run again and they appear
+            # only if they match, in the place their relevance gives them.
+            known = {d.id for d in result['documents']}
+            result.update(_local_results(qs, q, sort))
+            result['live_added'] = sum(1 for d in result['documents'] if d.id in fetched and d.id not in known)
+
+    yield ('result', result)
+
+
+def _local_results(qs, q: str, sort: str) -> dict:
+    """The search over our own index: documents and the flags describing
+    how they were found."""
     if q.startswith('"') and q.endswith('"') and len(q) > 2:
         # Exact-phrase search — a quoted phrase is a deliberately precise
         # request, so no semantic leg and no "closest match" padding. Still
@@ -457,8 +473,10 @@ def search_pipeline(qs, q: str, *, country: str | None = None, sort: str = 'rele
             _newest(qs.filter(search_vector=SearchQuery(phrase, config='simple', search_type='phrase')))
             .select_related('source', 'source__country').defer(*HEAVY_FIELDS)[:RESULT_WINDOW]
         ) if phrase else []
-        result.update(documents=documents, more_available=len(documents) >= RESULT_WINDOW)
-    elif sort == 'newest':
+        return {'documents': documents, 'fallback': False, 'semantic': False,
+                'more_available': len(documents) >= RESULT_WINDOW}
+
+    if sort == 'newest':
         # Chronological order is the whole request: lexical matches only,
         # all-terms matches if there are any, otherwise any-term matches.
         queries = build_text_queries(q)
@@ -473,32 +491,12 @@ def search_pipeline(qs, q: str, *, country: str | None = None, sort: str = 'rele
         exact = case_number_matches(qs, q)
         if exact:
             documents = exact + [d for d in documents if d.id not in {e.id for e in exact}]
-        result.update(documents=documents, fallback=fallback, more_available=len(documents) >= RESULT_WINDOW)
-    else:
-        found = local_search(qs, q)
-        result.update(
-            documents=found['documents'], fallback=found['found'] and not found['has_all_terms'],
-            semantic=found['semantic'], more_available=found['more_available'],
-        )
+        return {'documents': documents, 'fallback': fallback, 'semantic': False,
+                'more_available': len(documents) >= RESULT_WINDOW}
 
-    local_count = len(result['documents'])
-    if local_count == 0:
-        record_miss(q, doc_type)
-
-    if settings.LIVE_SEARCH_ENABLED and (live or local_count < settings.SEARCH_MIN_LOCAL_RESULTS):
-        yield ('progress', 'live')
-        result['live_search'] = True
-        fetched = _live_then_local(qs, q, country, RESULT_WINDOW)
-        known = {d.id for d in result['documents']}
-        new = [d for d in fetched if d.id not in known]
-        if new:
-            # Freshly fetched documents go first: the user either had
-            # nothing or explicitly asked for what the sites have now.
-            result['documents'] = new + result['documents']
-            if local_count == 0:
-                result['fallback'] = True
-
-    yield ('result', result)
+    found = local_search(qs, q)
+    return {'documents': found['documents'], 'fallback': found['found'] and not found['has_all_terms'],
+            'semantic': found['semantic'], 'more_available': found['more_available']}
 
 
 def retrieve_with_progress(query: str, *, country: str | None = None, limit: int = 8):
@@ -515,7 +513,11 @@ def retrieve_with_progress(query: str, *, country: str | None = None, limit: int
         record_miss(query)
         if settings.LIVE_SEARCH_ENABLED:
             yield ('progress', 'live')
-            documents = dedup_by_content_hash(_live_then_local(qs, query, country, limit))
+            # As in search: what the sites send back is used only if it
+            # matches the question once it is in our index. An answer built
+            # on an unrelated decision is worse than "not found".
+            if live_search_and_ingest(query, country=country, limit=8):
+                documents = dedup_by_content_hash(local_search(qs, query, limit=limit * 3)['documents'])
     documents = documents[:limit]
     attach_text(documents)
     yield ('result', documents)

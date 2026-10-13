@@ -4,7 +4,7 @@ import { streamSearch, type SearchOutcome, type SearchParams, type SearchStage }
 
 const EMPTY: SearchOutcome = {
   results: [], count: 0, page: 1, numPages: 1,
-  fallback: false, liveSearch: false, semantic: false, moreAvailable: false,
+  fallback: false, liveSearch: false, liveAdded: 0, semantic: false, moreAvailable: false,
 }
 
 /** Search state shared by Karar Arama and Mevzuat Arama. `buildParams`
