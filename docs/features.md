@@ -4,13 +4,13 @@ A list of every feature the app implements, grouped by screen, for use as a manu
 
 It was compiled on 2026-10-13 by reading the routes, views and API code. Nothing was run to produce it, so it describes what the code implements, not what is confirmed working.
 
-There are no automated tests: every `tests.py` in the backend is an empty stub.
+Automated tests were added afterwards, in Phase 1 of the development plan: a backend suite in `backend/tests/` and browser tests in `frontend/e2e/`. Lines below that changed as a result of that work have been updated.
 
 Local URLs: frontend `http://localhost:5181/`, API `http://127.0.0.1:5001/api/v1/`, Django admin `http://127.0.0.1:5001/admin/`. API paths below are relative to the API base.
 
 ## 1. Authentication and session
 
-- **Register** (`/register`): username, email, password. It logs you in automatically, and Django password validators apply (minimum length, common password, numeric-only, similar to user attributes).
+- **Register** (`/register`): username, email, password. It logs you in automatically, and Django password validators apply (minimum length, common password, numeric-only, similar to the email or username).
 - **Login** (`/login`): email and password, with an error message on bad credentials.
 - **Redirect after login**: an unauthenticated visit to a protected URL goes to `/login?redirect=…` and returns there after login.
 - **Public-page guard**: logged-in users visiting `/login` or `/register` are sent to search.
@@ -56,9 +56,9 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 ## 5. Document detail (`/karar/:id`)
 
 - Metadata header, full text, "Maddeler" list (legislation articles), and "Atıf Yapılan Kaynaklar" with links to cited documents.
-- **"Kütüphaneye ekle"**: changes to "✓ Kaydedildi". Saving the same document twice hits a uniqueness constraint in the backend, so test the second click.
+- **"Kütüphaneye ekle"**: changes to "✓ Kaydedildi". Saving a document that is already in the library succeeds and returns the existing item. A failed save shows "Kaydedilemedi — tekrar dene".
 - **"Bu belge hakkında soru sor"**: creates a chat scoped to that document and navigates to it.
-- **"← Aramaya dön"**: always goes to Karar Arama, even from a mevzuat document.
+- **Back link**: "← Karar aramasına dön" on a decision, "← Mevzuat aramasına dön" on legislation.
 
 ## 6. AI Sohbet (`/sohbet`, `/sohbet/:id`)
 
@@ -121,7 +121,7 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 - **UYAP Bağlantısı**:
   - create a device token, shown once with a "Kapat" button;
   - device list with last-sync time;
-  - revoke ("İptal et").
+  - revoke ("İptal et"). A revoked device disappears from the list and its token stops working.
 
 ## 12. Admin Paneli (staff only)
 
@@ -170,10 +170,11 @@ Source: [extension/](../extension/)
 - **Paginated search**: `GET /documents/`, the non-streaming variant.
 - **Vekalet calculator** with custom brackets.
 - **Reference and health endpoints**: `GET /health/`, `/jurisdictions/countries/`, `/jurisdictions/sources/`, `/uyap/case-files/`.
-- **Data isolation**: matters, links, folders, library items, deadlines, chat sessions, devices and case files are all filtered to the owner. Test that user B cannot read user A's IDs.
+- **Data isolation**: matters, links, folders, library items, deadlines, chat sessions, devices and case files are all filtered to the owner. A write that refers to another user's object (a chat scoped to their matter, a deadline on their matter, an item in their folder) is rejected with 400. Covered by `backend/tests/test_isolation.py`.
+- **Search switches**: `LIVE_SEARCH_ENABLED=false` and `EMBEDDINGS_ENABLED=false` in the environment turn off live government-site search and the embedding rerank; search and chat then use the local index in keyword order.
 - **Management commands**: `seed_sample_data`, `seed_practice_data`, `seed_demo_uyap_data --email`, `backfill_normalized_text`.
 
 ## Known gaps
 
-- **UYAP hearings never become tasks.** The Görevler page says synced hearings are listed there, but no code creates deadlines from them. The `UYAP` badge can only appear on a row made in Django admin.
+- **UYAP hearings never become tasks.** No code creates deadlines from synced hearings, so the `UYAP` badge can only appear on a row made in Django admin. Hearings do show on the matter page.
 - **The extension only sends the case-file list.** The hearings and documents sync endpoints work, but nothing in the content script calls them. Exercise them with curl or the `seed_demo_uyap_data` command.

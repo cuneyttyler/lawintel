@@ -98,6 +98,11 @@ def embed_batch_isolated(items: list[tuple[str, str]], *, timeout: float = 120.0
     Returns None on any failure (crash, timeout) so callers can degrade
     gracefully — the rerank step is a nice-to-have, not something failing
     should be fatal to."""
+    from django.conf import settings
+
+    if not settings.EMBEDDINGS_ENABLED:
+        return None
+
     global _pool
     pool = _get_pool()
     try:

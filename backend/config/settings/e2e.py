@@ -1,0 +1,14 @@
+"""Backend for the browser tests (frontend/e2e). Its own database, rebuilt
+on every run by scripts/e2e_server.py, and nothing that leaves the machine:
+no live government-site search, no embedding model, no AI provider."""
+
+from .development import *  # noqa: F401,F403
+
+DATABASES['default']['NAME'] = 'lawintel_e2e'  # noqa: F405
+
+LIVE_SEARCH_ENABLED = False
+EMBEDDINGS_ENABLED = False
+ANTHROPIC_API_KEY = ''
+
+CORS_ALLOWED_ORIGINS = ['http://localhost:5191', 'http://127.0.0.1:5191']
+CELERY_TASK_ALWAYS_EAGER = True

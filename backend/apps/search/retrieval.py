@@ -10,6 +10,7 @@ import concurrent.futures
 import itertools
 
 from django import db as django_db
+from django.conf import settings
 from django.db.models import Q
 
 from apps.documents.models import Document
@@ -181,6 +182,9 @@ def live_search_and_ingest(query: str, *, country: str | None = None, limit: int
     of the best candidates concurrently, ingesting hits into Document as it
     goes. One source being down/slow/blocked doesn't hold up the others or
     the overall response — see the budget constants above."""
+
+    if not settings.LIVE_SEARCH_ENABLED:
+        return []
 
     # Phase 1: search every source in parallel, bounded overall.
     outcomes = []

@@ -32,8 +32,9 @@ async function onSubmit() {
 
       <form class="space-y-4" @submit.prevent="onSubmit">
         <div>
-          <label class="mb-1 block text-sm font-medium">E-posta</label>
+          <label for="login-email" class="mb-1 block text-sm font-medium">E-posta</label>
           <input
+            id="login-email"
             v-model="email"
             type="email"
             required
@@ -43,8 +44,9 @@ async function onSubmit() {
           />
         </div>
         <div>
-          <label class="mb-1 block text-sm font-medium">Şifre</label>
+          <label for="login-password" class="mb-1 block text-sm font-medium">Şifre</label>
           <input
+            id="login-password"
             v-model="password"
             type="password"
             required

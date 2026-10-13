@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { createSession } from '@/api/chat'
@@ -15,8 +15,17 @@ const loading = ref(true)
 const startingChat = ref(false)
 const saving = ref(false)
 const saved = ref(false)
+const saveError = ref(false)
 
 const typeLabel: Record<string, string> = { decision: 'Karar', legislation: 'Mevzuat' }
+
+// Karar and mevzuat have separate search pages; go back to the one this
+// document belongs to. Until the document has loaded, default to karar.
+const backLink = computed(() =>
+  doc.value?.doc_type === 'legislation'
+    ? { to: '/mevzuat', label: '← Mevzuat aramasına dön' }
+    : { to: '/arama', label: '← Karar aramasına dön' },
+)
 
 async function load() {
   loading.value = true
@@ -42,9 +51,12 @@ async function askAboutThis() {
 async function addToLibrary() {
   if (!doc.value || saving.value) return
   saving.value = true
+  saveError.value = false
   try {
     await saveToLibrary(doc.value.id)
     saved.value = true
+  } catch {
+    saveError.value = true
   } finally {
     saving.value = false
   }
@@ -53,14 +65,15 @@ async function addToLibrary() {
 onMounted(load)
 watch(() => props.id, () => {
   saved.value = false
+  saveError.value = false
   load()
 })
 </script>
 
 <template>
   <div class="mx-auto max-w-3xl px-6 py-8">
-    <router-link to="/arama" class="mb-4 inline-block text-sm" style="color: var(--color-primary)">
-      ← Aramaya dön
+    <router-link :to="backLink.to" class="mb-4 inline-block text-sm" style="color: var(--color-primary)">
+      {{ backLink.label }}
     </router-link>
 
     <div v-if="loading" class="py-10 text-center" style="color: var(--color-text-muted)">Yükleniyor…</div>
@@ -86,7 +99,7 @@ watch(() => props.id, () => {
             style="border-color: var(--color-border)"
             @click="addToLibrary"
           >
-            {{ saved ? '✓ Kaydedildi' : saving ? '…' : '📚 Kütüphaneye ekle' }}
+            {{ saved ? '✓ Kaydedildi' : saving ? '…' : saveError ? 'Kaydedilemedi — tekrar dene' : '📚 Kütüphaneye ekle' }}
           </button>
           <button
             :disabled="startingChat"

@@ -1,18 +1,23 @@
 from rest_framework import serializers
 
+from apps.api.ownership import OwnedRelationsMixin
 from apps.documents.serializers import DocumentListSerializer
 
 from .models import Deadline, DeadlineRule, Folder, LibraryItem, Matter, MatterLink, PetitionTemplate
 
 
-class MatterSerializer(serializers.ModelSerializer):
+class MatterSerializer(OwnedRelationsMixin, serializers.ModelSerializer):
+    owned_relations = {'case_file': 'owner'}
+
     class Meta:
         model = Matter
         fields = ['id', 'title', 'stage', 'case_file', 'client_name', 'notes', 'created_at', 'updated_at']
         read_only_fields = ['id', 'created_at', 'updated_at']
 
 
-class MatterLinkSerializer(serializers.ModelSerializer):
+class MatterLinkSerializer(OwnedRelationsMixin, serializers.ModelSerializer):
+    owned_relations = {'matter': 'owner', 'chat_session': 'owner'}
+
     document_detail = DocumentListSerializer(source='document', read_only=True)
 
     class Meta:
@@ -28,7 +33,9 @@ class MatterDetailSerializer(MatterSerializer):
         fields = MatterSerializer.Meta.fields + ['links']
 
 
-class FolderSerializer(serializers.ModelSerializer):
+class FolderSerializer(OwnedRelationsMixin, serializers.ModelSerializer):
+    owned_relations = {'parent': 'owner'}
+
     item_count = serializers.IntegerField(source='items.count', read_only=True)
 
     class Meta:
@@ -37,7 +44,9 @@ class FolderSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'created_at']
 
 
-class LibraryItemSerializer(serializers.ModelSerializer):
+class LibraryItemSerializer(OwnedRelationsMixin, serializers.ModelSerializer):
+    owned_relations = {'folder': 'owner'}
+
     document_detail = DocumentListSerializer(source='document', read_only=True)
 
     class Meta:
@@ -52,7 +61,9 @@ class DeadlineRuleSerializer(serializers.ModelSerializer):
         fields = ['key', 'name', 'base_event', 'offset_days', 'description']
 
 
-class DeadlineSerializer(serializers.ModelSerializer):
+class DeadlineSerializer(OwnedRelationsMixin, serializers.ModelSerializer):
+    owned_relations = {'matter': 'owner'}
+
     rule_detail = DeadlineRuleSerializer(source='rule', read_only=True)
 
     class Meta:

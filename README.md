@@ -59,7 +59,11 @@ To use AI Sohbet, sign in as a staff user and add a provider and API key under A
 ```
 make test         # backend tests, against PostgreSQL
 make lint         # ruff on the backend, vue-tsc on the frontend
+make e2e          # browser tests; first run `make e2e-install` once
+make test-live    # checks the four government sites still answer as expected
 ```
+
+The backend tests never reach a government site or load the embedding model. The browser tests start their own backend and frontend on ports 5011 and 5191 against a separate `lawintel_e2e` database that is rebuilt on every run, so they do not touch development data.
 
 `make test` keeps the test database between runs. After adding a migration, run `make test ARGS=--create-db` once. CI (`.github/workflows/ci.yml`) runs lint, a missing-migration check, the tests and the frontend build on every push and pull request.
 

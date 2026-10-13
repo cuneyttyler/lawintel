@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 
+from django.core.exceptions import ValidationError
 from rest_framework import permissions, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -41,7 +42,7 @@ class MatterLinkViewSet(viewsets.ModelViewSet):
     serializer_class = MatterLinkSerializer
 
     def get_queryset(self):
-        return MatterLink.objects.filter(matter__owner=self.request.user)
+        return MatterLink.objects.filter(matter__owner=self.request.user).order_by('-created_at')
 
 
 class FolderViewSet(viewsets.ModelViewSet):
@@ -66,8 +67,21 @@ class LibraryItemViewSet(viewsets.ModelViewSet):
             qs = qs.filter(folder_id=folder_id)
         return qs
 
-    def perform_create(self, serializer):
-        serializer.save(owner=self.request.user)
+    def create(self, request, *args, **kwargs):
+        # Saving a document that is already in the library returns the
+        # existing item instead of failing on the (owner, document)
+        # uniqueness constraint — "save" is naturally idempotent, and the
+        # serializer cannot validate that constraint itself because `owner`
+        # is not one of its fields.
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        existing = LibraryItem.objects.filter(
+            owner=request.user, document=serializer.validated_data['document'],
+        ).first()
+        if existing is not None:
+            return Response(self.get_serializer(existing).data, status=200)
+        serializer.save(owner=request.user)
+        return Response(serializer.data, status=201)
 
 
 class DeadlineRuleViewSet(viewsets.ReadOnlyModelViewSet):
@@ -113,9 +127,17 @@ class DeadlineViewSet(viewsets.ModelViewSet):
         except ValueError:
             return Response({'detail': 'base_date, YYYY-MM-DD formatında olmalıdır.'}, status=400)
 
+        if matter_id:
+            try:
+                owns_matter = Matter.objects.filter(id=matter_id, owner=request.user).exists()
+            except (ValidationError, ValueError):
+                owns_matter = False
+            if not owns_matter:
+                return Response({'matter': ['Geçersiz değer - obje bulunamadı.']}, status=400)
+
         due_date = base_date + timedelta(days=rule.offset_days)
         deadline = Deadline.objects.create(
-            owner=request.user, matter_id=matter_id, title=request.data.get('title') or rule.name,
+            owner=request.user, matter_id=matter_id or None, title=request.data.get('title') or rule.name,
             due_date=due_date, rule=rule, source=Deadline.Source.RULE,
             reminder_offsets=request.data.get('reminder_offsets') or [30, 7, 1],
         )

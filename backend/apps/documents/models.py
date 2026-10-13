@@ -3,6 +3,7 @@ import uuid
 from django.db import models
 
 from apps.jurisdictions.models import Source
+from apps.search.text import compute_content_hash, normalize_turkish
 
 
 class Document(models.Model):
@@ -60,6 +61,19 @@ class Document(models.Model):
     class Meta:
         unique_together = ('source', 'external_id')
         ordering = ['-decision_date', '-fetched_at']
+
+    def save(self, *args, **kwargs):
+        # Derived on every save, whoever the caller is. Search matches
+        # against `normalized_text` and duplicate collapsing against
+        # `content_hash`, so a row saved without them is silently
+        # unfindable — which is what happened to everything created by
+        # `seed_sample_data` on a fresh database.
+        self.normalized_text = normalize_turkish(f'{self.title} {self.full_text}')
+        self.content_hash = compute_content_hash(self.full_text)
+        update_fields = kwargs.get('update_fields')
+        if update_fields is not None and {'title', 'full_text'} & set(update_fields):
+            kwargs['update_fields'] = list({*update_fields, 'normalized_text', 'content_hash'})
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return self.title

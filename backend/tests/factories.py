@@ -11,6 +11,18 @@ from apps.jurisdictions.models import Country, Source, SourceType
 from apps.search.text import compute_content_hash, normalize_turkish
 
 
+def _letters(n: int) -> str:
+    """A distinct word per sequence number, with no digits in it: duplicate
+    detection treats every digit as the same character, so numbered default
+    texts would all collapse into one search result."""
+    word = ''
+    n += 1
+    while n:
+        n, remainder = divmod(n - 1, 26)
+        word = chr(ord('a') + remainder) + word
+    return word
+
+
 class UserFactory(factory.django.DjangoModelFactory):
     class Meta:
         model = get_user_model()
@@ -71,6 +83,84 @@ class DocumentFactory(factory.django.DjangoModelFactory):
     decision_date = date(2024, 1, 15)
     esas_no = factory.Sequence(lambda n: f'2023/{1000 + n}')
     karar_no = factory.Sequence(lambda n: f'2024/{2000 + n}')
-    full_text = factory.Sequence(lambda n: f'Karar metni {n}: kira sözleşmesinin feshi hakkında.')
+    full_text = factory.Sequence(lambda n: f'Benzersiz karar metni {_letters(n)}.')
     content_hash = factory.LazyAttribute(lambda o: compute_content_hash(o.full_text))
     normalized_text = factory.LazyAttribute(lambda o: normalize_turkish(f'{o.title} {o.full_text}'))
+
+
+# --- practice / chat / UYAP -------------------------------------------------
+
+from apps.practice.models import Deadline, DeadlineRule, Folder, LibraryItem, Matter, PetitionTemplate  # noqa: E402
+from apps.rag.models import ChatSession  # noqa: E402
+from apps.uyap.models import CaseFile  # noqa: E402
+
+
+class CaseFileFactory(factory.django.DjangoModelFactory):
+    class Meta:
+        model = CaseFile
+
+    owner = factory.SubFactory(UserFactory)
+    uyap_dosya_no = factory.Sequence(lambda n: f'2026/{n}')
+    mahkeme = 'İstanbul 4. Asliye Hukuk Mahkemesi'
+
+
+class MatterFactory(factory.django.DjangoModelFactory):
+    class Meta:
+        model = Matter
+
+    owner = factory.SubFactory(UserFactory)
+    title = factory.Sequence(lambda n: f'Dosya {n}')
+
+
+class FolderFactory(factory.django.DjangoModelFactory):
+    class Meta:
+        model = Folder
+
+    owner = factory.SubFactory(UserFactory)
+    name = factory.Sequence(lambda n: f'Klasör {n}')
+
+
+class LibraryItemFactory(factory.django.DjangoModelFactory):
+    class Meta:
+        model = LibraryItem
+
+    owner = factory.SubFactory(UserFactory)
+    document = factory.SubFactory(DocumentFactory)
+
+
+class DeadlineRuleFactory(factory.django.DjangoModelFactory):
+    class Meta:
+        model = DeadlineRule
+        django_get_or_create = ('key',)
+
+    key = 'istinaf_suresi_hmk'
+    name = 'İstinaf Başvuru Süresi'
+    base_event = 'Kararın Tebliği'
+    offset_days = 14
+
+
+class DeadlineFactory(factory.django.DjangoModelFactory):
+    class Meta:
+        model = Deadline
+
+    owner = factory.SubFactory(UserFactory)
+    title = factory.Sequence(lambda n: f'Görev {n}')
+    due_date = date(2026, 12, 1)
+
+
+class PetitionTemplateFactory(factory.django.DjangoModelFactory):
+    class Meta:
+        model = PetitionTemplate
+        django_get_or_create = ('key',)
+
+    key = 'dava_dilekcesi'
+    title = 'Dava Dilekçesi'
+    body_template = '{{mahkeme_adi}} — DAVACI: {{davaci_adi}}'
+    merge_fields = ['mahkeme_adi', 'davaci_adi']
+
+
+class ChatSessionFactory(factory.django.DjangoModelFactory):
+    class Meta:
+        model = ChatSession
+
+    owner = factory.SubFactory(UserFactory)

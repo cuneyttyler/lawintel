@@ -20,7 +20,13 @@ class UyapBridgeDeviceViewSet(viewsets.ModelViewSet):
     http_method_names = ['get', 'post', 'delete']
 
     def get_queryset(self):
-        return UyapBridgeDevice.objects.filter(owner=self.request.user)
+        # Revoked devices stay in the table (their token hash must keep
+        # failing authentication) but are gone as far as the user is
+        # concerned — listing them would bring a just-revoked device back
+        # on the next page load.
+        return UyapBridgeDevice.objects.filter(
+            owner=self.request.user, revoked_at__isnull=True,
+        ).order_by('-created_at')
 
     def create(self, request, *args, **kwargs):
         device, raw_token = UyapBridgeDevice.issue(owner=request.user, name=request.data.get('name', ''))

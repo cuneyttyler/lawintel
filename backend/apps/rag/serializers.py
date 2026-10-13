@@ -1,5 +1,7 @@
 from rest_framework import serializers
 
+from apps.api.ownership import OwnedRelationsMixin
+
 from .models import AIProviderConfig, ChatMessage, ChatSession
 
 
@@ -37,7 +39,9 @@ class ChatMessageSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class ChatSessionSerializer(serializers.ModelSerializer):
+class ChatSessionSerializer(OwnedRelationsMixin, serializers.ModelSerializer):
+    owned_relations = {'scope_matter': 'owner'}
+
     class Meta:
         model = ChatSession
         fields = ['id', 'title', 'scope_document', 'scope_matter', 'created_at', 'updated_at']

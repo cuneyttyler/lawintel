@@ -17,8 +17,9 @@ VENV_PIP := backend/venv/Scripts/pip.exe
 COMPOSE := $(shell command -v docker >/dev/null 2>&1 && echo "docker compose" || echo "podman compose")
 
 .PHONY: help install install-backend install-frontend venv \
-        migrate seed superuser \
-        dev dev-backend dev-frontend stop status \
+        services stop-services migrate seed superuser \
+        dev dev-backend dev-frontend serve worker beat worker-check stop status \
+        test test-live e2e e2e-install lint \
         tunnel stop-tunnel tunnel-cf stop-tunnel-cf
 
 help:
@@ -43,6 +44,9 @@ help:
 	@echo ""
 	@echo "Quality:"
 	@echo "  make test             run backend tests (needs 'make services')"
+	@echo "  make test-live        check each government site still answers in the expected format"
+	@echo "  make e2e              run the browser tests (starts its own servers and database)"
+	@echo "  make e2e-install      one-time: download the browser the e2e tests use"
 	@echo "  make lint             lint the backend and type-check the frontend"
 	@echo ""
 	@echo "Public tunnel, option A — localtunnel (fixed domain: $(TUNNEL_SUBDOMAIN), no account needed,"
@@ -132,6 +136,18 @@ worker-check:
 # on this machine). After adding a migration, run once with --create-db.
 test:
 	cd backend && ./venv/Scripts/python.exe -m pytest --reuse-db $(ARGS)
+
+# Hits the four real government sites, a handful of requests in total.
+test-live:
+	cd backend && ./venv/Scripts/python.exe -m pytest --reuse-db -m live $(ARGS)
+
+# PLAYWRIGHT_BROWSERS_PATH=0 keeps the downloaded browser inside
+# frontend/node_modules instead of the user profile on C:.
+e2e-install:
+	cd frontend && PLAYWRIGHT_BROWSERS_PATH=0 npx playwright install chromium
+
+e2e:
+	cd frontend && PLAYWRIGHT_BROWSERS_PATH=0 npx playwright test $(ARGS)
 
 lint:
 	cd backend && ./venv/Scripts/python.exe -m ruff check .

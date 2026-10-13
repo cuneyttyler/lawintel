@@ -75,19 +75,30 @@ Left for later phases:
 
 **Goal:** tests around current behaviour, so the rewrites in Phases 2 to 4 can be made safely. Tests for search ranking and chat internals wait until those are rebuilt; everything else is tested now.
 
-- [ ] Authentication: register, password validation, login, refresh, `me` read and update.
-- [ ] Data isolation: for matters, matter links, folders, library items, deadlines, chat sessions, devices and case files, a second user gets 404 on read, update and delete.
-- [ ] Practice: matter create, update, stage change; folder and library item create, filter and delete; deadline create, from-rule calculation, status change; template render.
-- [ ] Calculators: hand-checked values for all three, bracket boundaries, end date before start date, missing and non-numeric input.
-- [ ] UYAP sync endpoints: upsert idempotency, hearing replace-all, document upsert, revoked token rejected, another user's case file rejected.
-- [ ] Admin endpoints: non-staff users get 403 on crawl jobs and AI configuration.
-- [ ] Document search filters: source, chamber, date range, norm type, esas and karar number, sort order, duplicate collapsing.
-- [ ] Adapters: record one real search response and one real document response per source, and replay them through each adapter.
-- [ ] Fix the three known defects from `features.md`:
-  - saving a document to the library twice fails silently ([DocumentDetailView.vue](../frontend/src/views/DocumentDetailView.vue));
-  - "← Aramaya dön" ignores the document type;
-  - the Görevler page text describes hearings that never appear (resolved properly in Phase 5; correct the text now).
-- [ ] First Playwright test: register, search, open a decision.
+**Status:** done. 289 backend tests and 2 browser tests pass locally. The CI jobs for them have not run yet, for the same reason as in Phase 0.
+
+- [x] Authentication: register, password validation, login, refresh, `me` read and update.
+- [x] Data isolation: for matters, matter links, folders, library items, deadlines, chat sessions, devices and case files, a second user gets 404 on read, update and delete.
+- [x] Practice: matter create, update, stage change; folder and library item create, filter and delete; deadline create, from-rule calculation, status change; template render.
+- [x] Calculators: hand-checked values for all three, bracket boundaries, end date before start date, missing and non-numeric input.
+- [x] UYAP sync endpoints: upsert idempotency, hearing replace-all, document upsert, revoked token rejected, another user's case file rejected.
+- [x] Admin endpoints: non-staff users get 403 on crawl jobs and AI configuration.
+- [x] Document search filters: source, chamber, date range, norm type, esas and karar number, sort order, duplicate collapsing.
+- [x] Chat endpoints: sessions, the ask stream's events and saved messages, and the two fixed replies.
+- [x] Adapters: one real search response and one real document response per source, recorded and replayed. `make test-live` runs the same checks against the real sites.
+- [x] Fix the three known defects from `features.md`: the silent failure on a second library save, the back link on legislation, and the Görevler page text.
+- [x] First Playwright tests: register, search, open a decision, save it; and the legislation back link.
+
+Defects the tests found, all fixed in this phase:
+
+- **A user could attach to another user's data through a request body.** Viewsets filtered by owner, but nothing checked the foreign keys in a write. The serious case: opening a chat scoped to someone else's matter retrieved that matter's synced UYAP documents as sources. Fixed with one shared check ([ownership.py](../backend/apps/api/ownership.py)) on every serializer with such a field.
+- **Documents from `seed_sample_data` could not be found by any text search** on a fresh database, because the seed never set the folded search column. `Document.save()` now derives it and the duplicate hash every time.
+- **Registration accepted a password identical to the email.** The similarity check was never given the user's details.
+- **A revoked UYAP device reappeared in Ayarlar on the next page load.**
+- **A rule-based deadline with an unknown or malformed matter id** caused a server error; it now returns 400.
+- **Login and register form labels were not tied to their inputs**, which also made the fields unreachable by label for assistive technology.
+
+Added along the way: `LIVE_SEARCH_ENABLED` and `EMBEDDINGS_ENABLED` switches, needed so browser tests never reach a government site and useful as operational kill switches.
 
 **Finished when:** every API endpoint outside search ranking and chat generation has a success test and a failure test, and CI runs them.
 

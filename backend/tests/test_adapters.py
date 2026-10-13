@@ -1,0 +1,280 @@
+"""Each adapter parsed against a real response recorded from its site
+(tests/fixtures/adapters/, refreshed with tests/record_adapter_fixtures.py).
+
+The replayed tests catch a mistake in our parsing. They cannot catch a site
+changing its format — that is what the `live` tests at the bottom are for;
+they hit the real sites and only run with `pytest -m live`.
+"""
+
+import json
+from datetime import date
+from pathlib import Path
+
+import httpx
+import pytest
+import respx
+
+from apps.search.adapters import (
+    ADAPTER_REGISTRY,
+    AymAdapter,
+    DanistayAdapter,
+    MevzuatAdapter,
+    YargitayAdapter,
+    _strip_html,
+)
+
+FIXTURES = Path(__file__).parent / 'fixtures' / 'adapters'
+
+
+def _fixture(name: str) -> str:
+    return (FIXTURES / name).read_text(encoding='utf-8')
+
+
+def _looks_like_clean_text(text: str) -> bool:
+    return bool(text.strip()) and '<' not in text and '&lt;' not in text and '&nbsp;' not in text
+
+
+@pytest.fixture(autouse=True)
+def no_crawl_delay(monkeypatch):
+    monkeypatch.setattr('apps.search.adapters.time.sleep', lambda seconds: None)
+
+
+def test_every_registered_source_has_an_adapter_with_a_matching_key():
+    assert set(ADAPTER_REGISTRY) == {'tr-yargitay', 'tr-danistay', 'tr-mevzuat', 'tr-aym'}
+    for key, adapter_cls in ADAPTER_REGISTRY.items():
+        assert adapter_cls.source_key == key
+
+
+def test_strip_html_drops_style_and_script_content():
+    raw = '<style>p { color: red }</style><p>Karar&nbsp;metni<br/>ikinci satır</p><script>alert(1)</script>'
+    assert _strip_html(raw) == 'Karar\xa0metni\nikinci satır'
+
+
+# --- Yargıtay ----------------------------------------------------------------
+
+@respx.mock
+def test_yargitay_search_parses_rows():
+    route = respx.post(f'{YargitayAdapter.BASE_URL}/aramalist').mock(
+        return_value=httpx.Response(200, text=_fixture('yargitay_search.json')),
+    )
+    results = YargitayAdapter().live_search('kira', {}, limit=2)
+
+    assert json.loads(route.calls.last.request.content) == {
+        'data': {'arananKelime': 'kira', 'pageSize': 2, 'pageNumber': 1},
+    }
+    recorded = json.loads(_fixture('yargitay_search.json'))['data']['data']
+    assert [r.external_id for r in results] == [row['id'] for row in recorded]
+    first = results[0]
+    assert first.metadata['court_chamber'] == recorded[0]['daire']
+    assert first.metadata['esas_no'] == recorded[0]['esasNo']
+    assert first.metadata['karar_no'] == recorded[0]['kararNo']
+    assert isinstance(first.metadata['decision_date'], date)
+    assert first.url.endswith(f"getDokuman?id={recorded[0]['id']}")
+
+
+@respx.mock
+def test_yargitay_document_becomes_clean_text_with_search_metadata():
+    respx.get(f'{YargitayAdapter.BASE_URL}/getDokuman').mock(
+        return_value=httpx.Response(200, text=_fixture('yargitay_document.json')),
+    )
+    meta = {'court_chamber': '6. Hukuk Dairesi', 'esas_no': '2014/10939', 'karar_no': '2014/12542',
+            'decision_date': date(2014, 11, 17)}
+    doc = YargitayAdapter().fetch_document('97490900', metadata=meta)
+
+    assert doc.doc_type == 'decision'
+    assert _looks_like_clean_text(doc.full_text)
+    assert len(doc.full_text) > 500
+    assert (doc.court_chamber, doc.esas_no, doc.karar_no, doc.decision_date) == (
+        '6. Hukuk Dairesi', '2014/10939', '2014/12542', date(2014, 11, 17))
+
+
+@respx.mock
+def test_yargitay_bulk_crawl_fetches_each_row_and_stops_on_an_empty_page():
+    search = json.loads(_fixture('yargitay_search.json'))
+    empty = {'data': {'data': []}}
+    respx.post(f'{YargitayAdapter.BASE_URL}/aramalist').mock(
+        side_effect=[httpx.Response(200, json=search), httpx.Response(200, json=empty)],
+    )
+    doc_route = respx.get(f'{YargitayAdapter.BASE_URL}/getDokuman').mock(
+        return_value=httpx.Response(200, text=_fixture('yargitay_document.json')),
+    )
+    docs = list(YargitayAdapter().bulk_crawl('kira', max_pages=5, page_size=2))
+
+    assert [d.external_id for d in docs] == [row['id'] for row in search['data']['data']]
+    assert doc_route.call_count == 2
+
+
+def test_yargitay_bulk_crawl_needs_a_keyword():
+    assert list(YargitayAdapter().bulk_crawl(None)) == []
+
+
+# --- Danıştay ----------------------------------------------------------------
+
+@respx.mock
+def test_danistay_search_sends_keywords_as_or_terms():
+    route = respx.post(f'{DanistayAdapter.BASE_URL}/aramalist').mock(
+        return_value=httpx.Response(200, text=_fixture('danistay_search.json')),
+    )
+    results = DanistayAdapter().live_search('vergi cezası nasıl iptal edilir', {}, limit=2)
+
+    sent = json.loads(route.calls.last.request.content)['data']
+    assert sent['andKelimeler'] == []
+    assert sent['orKelimeler'] == ['"vergi"', '"cezasi"', '"iptal"', '"edilir"']  # stopwords dropped
+
+    recorded = json.loads(_fixture('danistay_search.json'))['data']['data']
+    assert [r.external_id for r in results] == [row['id'] for row in recorded]
+    assert results[0].metadata['court_chamber'] == recorded[0]['daireKurul']
+    assert results[0].metadata['search_query'] == 'vergi cezası nasıl iptal edilir'
+
+
+@respx.mock
+def test_danistay_document_is_extracted_from_the_escaped_page_shell():
+    route = respx.get(f'{DanistayAdapter.BASE_URL}/getDokuman').mock(
+        return_value=httpx.Response(200, text=_fixture('danistay_document.html')),
+    )
+    doc = DanistayAdapter().fetch_document('1206586500', metadata={'search_query': 'kira', 'court_chamber': 'VDDK'})
+
+    assert route.calls.last.request.url.params['arananKelime'] == 'kira'
+    assert doc.doc_type == 'decision'
+    assert _looks_like_clean_text(doc.full_text)
+    assert len(doc.full_text) > 500
+    assert doc.court_chamber == 'VDDK'
+
+
+@respx.mock
+def test_danistay_document_without_the_embedded_fragment_is_skipped():
+    respx.get(f'{DanistayAdapter.BASE_URL}/getDokuman').mock(
+        return_value=httpx.Response(200, text='<html><body>Oturum zaman aşımı</body></html>'),
+    )
+    assert DanistayAdapter().fetch_document('1') is None
+
+
+# --- mevzuat.gov.tr ----------------------------------------------------------
+
+@respx.mock
+def test_mevzuat_search_sends_the_query_base64_encoded_and_keeps_the_norm_type():
+    route = respx.post(f'{MevzuatAdapter.BASE_URL}/anasayfa/MevzuatDatatable').mock(
+        return_value=httpx.Response(200, text=_fixture('mevzuat_search.json')),
+    )
+    results = MevzuatAdapter().live_search('kira', {}, limit=2)
+
+    assert json.loads(route.calls.last.request.content)['parameters']['AranacakIfade'] == 'a2lyYQ=='
+    row = json.loads(_fixture('mevzuat_search.json'))['data'][0]
+    first = results[0]
+    assert first.external_id == f"{row['mevzuatTur']}.{row['mevzuatTertip']}.{row['mevzuatNo']}"
+    assert first.title == row['mevAdi']
+    assert first.metadata['norm_type'] == row['mevzuatTurEnumString']
+    assert first.url == f"{MevzuatAdapter.BASE_URL}/{row['url']}"
+
+
+@respx.mock
+def test_mevzuat_document_text_has_no_markup_or_stylesheet_leak():
+    route = respx.get(f'{MevzuatAdapter.BASE_URL}/anasayfa/MevzuatFihristDetayIframe').mock(
+        return_value=httpx.Response(200, text=_fixture('mevzuat_document.html')),
+    )
+    doc = MevzuatAdapter().fetch_document('1.5.7578', metadata={'norm_type': 'Kanunlar'})
+
+    params = route.calls.last.request.url.params
+    assert (params['MevzuatTur'], params['MevzuatTertip'], params['MevzuatNo']) == ('1', '5', '7578')
+    assert (doc.doc_type, doc.norm_type) == ('legislation', 'Kanunlar')
+    assert _looks_like_clean_text(doc.full_text)
+    assert 'font-family' not in doc.full_text and 'mso-' not in doc.full_text
+    assert len(doc.full_text) > 500
+
+
+def test_mevzuat_document_with_a_malformed_id_is_skipped():
+    assert MevzuatAdapter().fetch_document('not-three-parts') is None
+
+
+# --- Anayasa Mahkemesi -------------------------------------------------------
+
+@respx.mock
+def test_aym_search_ranks_the_recent_window_by_keyword():
+    respx.post(f'{AymAdapter.BASE_URL}/core/public/search').mock(
+        return_value=httpx.Response(200, text=_fixture('aym_search.json')),
+    )
+    rows = json.loads(_fixture('aym_search.json'))['data']
+    target = rows[0]
+    # A real word from the first decision's summary; the longest one, so it is never a stopword.
+    keyword = max(target['kararKonusu'].replace(',', ' ').split(), key=len)
+
+    results = AymAdapter().live_search(keyword, {}, limit=5)
+
+    assert target['id'] in [r.external_id for r in results]
+    hit = next(r for r in results if r.external_id == target['id'])
+    assert hit.metadata['summary'] == target['kararKonusu']
+    assert hit.metadata['esas_no'] == target['basvuruNo']
+    assert isinstance(hit.metadata['decision_date'], date)
+
+
+@respx.mock
+def test_aym_search_returns_nothing_when_no_decision_matches():
+    respx.post(f'{AymAdapter.BASE_URL}/core/public/search').mock(
+        return_value=httpx.Response(200, text=_fixture('aym_search.json')),
+    )
+    assert AymAdapter().live_search('zzzyokboylebirkelime', {}) == []
+
+
+def test_aym_search_with_only_stopwords_makes_no_request():
+    assert AymAdapter().live_search('ve ile bir', {}) == []
+
+
+def test_aym_document_uses_the_summary_from_search():
+    doc = AymAdapter().fetch_document('abc', metadata={'summary': 'Başvuru, …', 'court_chamber': 'Genel Kurul'})
+    assert (doc.full_text, doc.court_chamber, doc.doc_type) == ('Başvuru, …', 'Genel Kurul', 'decision')
+    assert AymAdapter().fetch_document('abc', metadata={}) is None
+
+
+@respx.mock
+def test_aym_bulk_crawl_pages_the_archive_without_a_keyword():
+    payload = json.loads(_fixture('aym_search.json'))
+    payload['total'] = len(payload['data'])  # a one-page archive
+    route = respx.post(f'{AymAdapter.BASE_URL}/core/public/search').mock(
+        return_value=httpx.Response(200, json=payload),
+    )
+    docs = list(AymAdapter().bulk_crawl(None, max_pages=10, page_size=len(payload['data'])))
+
+    with_summary = [row for row in payload['data'] if row.get('kararKonusu')]
+    assert [d.external_id for d in docs] == [row['id'] for row in with_summary]
+    assert route.call_count == 1  # stopped at the reported total
+    assert all(d.full_text and d.doc_type == 'decision' for d in docs)
+
+
+# --- failures ----------------------------------------------------------------
+
+@respx.mock
+@pytest.mark.parametrize('adapter_cls', list(ADAPTER_REGISTRY.values()), ids=list(ADAPTER_REGISTRY))
+def test_search_degrades_to_no_results_when_the_site_fails(adapter_cls):
+    respx.route().mock(return_value=httpx.Response(503))
+    assert adapter_cls().live_search('kira sözleşmesi', {}) == []
+
+
+@respx.mock
+@pytest.mark.parametrize('adapter_cls', list(ADAPTER_REGISTRY.values()), ids=list(ADAPTER_REGISTRY))
+def test_search_degrades_to_no_results_on_a_network_error(adapter_cls):
+    respx.route().mock(side_effect=httpx.ConnectTimeout('timed out'))
+    assert adapter_cls().live_search('kira sözleşmesi', {}) == []
+
+
+@respx.mock
+@pytest.mark.parametrize('adapter_cls', [YargitayAdapter, DanistayAdapter, MevzuatAdapter])
+def test_document_fetch_returns_none_when_the_site_fails(adapter_cls):
+    respx.route().mock(return_value=httpx.Response(500))
+    assert adapter_cls().fetch_document('1.2.3') is None
+
+
+# --- live checks (pytest -m live) --------------------------------------------
+
+@pytest.mark.live
+@pytest.mark.parametrize('adapter_cls,query', [
+    (YargitayAdapter, 'kira'),
+    (DanistayAdapter, 'vergi'),
+    (MevzuatAdapter, 'kira'),
+    (AymAdapter, 'başvuru'),
+])
+def test_live_site_still_answers_in_the_expected_format(adapter_cls, query):
+    adapter = adapter_cls()
+    results = adapter.live_search(query, {}, limit=3)
+    assert results, f'{adapter_cls.__name__} returned nothing for a common term — format may have changed'
+    doc = adapter.fetch_document(results[0].external_id, metadata=results[0].metadata)
+    assert doc is not None and _looks_like_clean_text(doc.full_text)

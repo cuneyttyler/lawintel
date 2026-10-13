@@ -17,7 +17,8 @@ Seeds one demo `CaseFile` (clearly labeled `[DEMO]`), a hearing 21 days out, two
 synced documents, and a linked `Matter` for that user. Log in as that user and check:
 
 - **Dosyalarım** — the demo matter appears
-- **Görevler** — the demo hearing appears
+- The matter's page shows the demo hearing under "Duruşmalar". It does not appear under **Görevler**:
+  synced hearings do not become tasks yet (development-plan-v2.md, Phase 5)
 - Open the matter — the two synced documents are there, and matter-scoped chat can
   answer questions grounded in them
 

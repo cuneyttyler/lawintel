@@ -151,6 +151,20 @@ from corsheaders.defaults import default_headers  # noqa: E402
 
 CORS_ALLOW_HEADERS = list(default_headers) + ['bypass-tunnel-reminder']
 
+# --- Search switches ---
+# Both default on. Turning one off degrades search and chat grounding to
+# what is left (own index only / keyword order only) instead of failing —
+# for running without network access, for browser tests, and as an
+# operational kill switch if a government site or the embedding model
+# misbehaves.
+
+def _env_flag(name: str, default: bool) -> bool:
+    return os.environ.get(name, str(default)).strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+LIVE_SEARCH_ENABLED = _env_flag('LIVE_SEARCH_ENABLED', True)
+EMBEDDINGS_ENABLED = _env_flag('EMBEDDINGS_ENABLED', True)
+
 # --- AI Assistant (product.md §5) ---
 
 ANTHROPIC_API_KEY = os.environ.get('ANTHROPIC_API_KEY', '')

@@ -4,7 +4,7 @@ would reach outside the process is switched off or made synchronous."""
 from .base import *  # noqa: F401,F403
 
 DEBUG = False
-SECRET_KEY = 'test-only-secret-key'
+SECRET_KEY = 'test-only-secret-key-long-enough-for-hs256-signing'
 
 # Tasks run inline, in the calling process, so a test can assert on their
 # effects without a broker or a worker.

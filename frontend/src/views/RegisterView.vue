@@ -29,8 +29,9 @@ async function onSubmit() {
 
       <form class="space-y-4" @submit.prevent="onSubmit">
         <div>
-          <label class="mb-1 block text-sm font-medium">Kullanıcı adı</label>
+          <label for="register-username" class="mb-1 block text-sm font-medium">Kullanıcı adı</label>
           <input
+            id="register-username"
             v-model="username"
             required
             class="w-full rounded-lg border px-3 py-2 outline-none focus:ring-2"
@@ -38,8 +39,9 @@ async function onSubmit() {
           />
         </div>
         <div>
-          <label class="mb-1 block text-sm font-medium">E-posta</label>
+          <label for="register-email" class="mb-1 block text-sm font-medium">E-posta</label>
           <input
+            id="register-email"
             v-model="email"
             type="email"
             required
@@ -49,8 +51,9 @@ async function onSubmit() {
           />
         </div>
         <div>
-          <label class="mb-1 block text-sm font-medium">Şifre</label>
+          <label for="register-password" class="mb-1 block text-sm font-medium">Şifre</label>
           <input
+            id="register-password"
             v-model="password"
             type="password"
             required

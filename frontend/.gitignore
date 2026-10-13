@@ -5,3 +5,7 @@ node_modules/
 
 # Auto-generated on every `make tunnel-cf` run with that run's random URL
 .env.cftunnel
+
+# Playwright output
+test-results/
+playwright-report/
