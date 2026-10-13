@@ -48,9 +48,13 @@ async function logout(page: Page) {
 
 test('a visitor sees the public site and can use a calculator without an account', async ({ page }) => {
   await page.goto('/')
-  await expect(page.getByRole('heading', { level: 1 })).toContainText('Türk hukukunda araştırma')
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Kararı bulun')
 
-  await page.getByRole('link', { name: 'Planları gör' }).click()
+  // The page shows the app's own screens and the plans as the server defines them.
+  await expect(page.getByRole('img', { name: /Karar Arama ekranı/ })).toBeVisible()
+  await expect(page.locator('#plans')).toContainText('ayda 20')
+
+  await page.getByRole('navigation', { name: 'Site' }).getByRole('link', { name: 'Planlar' }).click()
   await expect(page).toHaveURL(/\/fiyatlar/)
   await expect(page.getByTestId('plan-free')).toContainText('20 / ay')
   await expect(page.getByTestId('plan-enterprise')).toContainText('Sınırsız')
@@ -126,6 +130,8 @@ test('a question uses the monthly allowance, and its answer can be reported', as
 test('a forgotten password is reset from the mailed link', async ({ page }) => {
   await page.goto('/login')
   await page.getByRole('link', { name: 'Şifremi unuttum' }).click()
+  // The login page has an "E-posta" field too: wait for the new page before typing.
+  await expect(page.getByRole('heading', { name: 'Şifremi unuttum' })).toBeVisible()
   await page.getByLabel('E-posta').fill(account.email)
   await page.getByRole('button', { name: 'Bağlantı gönder' }).click()
   await expect(page.getByRole('status')).toContainText('bağlantısı gönderildi')
@@ -185,7 +191,7 @@ test('deleting the account needs the password and closes it for good', async ({ 
 
   await page.getByLabel('Onaylamak için şifrenizi yazın').fill(NEWER_PASSWORD)
   await page.getByRole('button', { name: 'Hesabı kalıcı olarak sil' }).click()
-  await expect(page.getByRole('heading', { level: 1 })).toContainText('Türk hukukunda araştırma')
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Kararı bulun')
 
   await login(page, NEWER_PASSWORD)
   await expect(page.getByText('Giriş başarısız')).toBeVisible()

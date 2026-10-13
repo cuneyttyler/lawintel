@@ -428,6 +428,13 @@ def test_precedent_suggestions_come_with_a_ready_citation_line(auth_client):
                     decision_date=date(2023, 3, 14), full_text='Kiracının temerrüdü nedeniyle tahliye.')
     body = auth_client.post(f'{DRAFTS}suggest_precedents/', {'query': 'kiracının temerrüdü tahliye'}, format='json').json()
     assert body['results'][0]['citation_line'] == 'Yargıtay 6. Hukuk Dairesi, 14.03.2023 tarihli, E. 2022/1841, K. 2023/2210'
+
+
+def test_precedent_suggestions_are_court_decisions_only(auth_client):
+    DocumentFactory(title='Karar', full_text='Kiracının temerrüdü nedeniyle tahliye.')
+    DocumentFactory(title='Kanun maddesi', doc_type='legislation', full_text='Kiracının temerrüdü: kiracı tahliye edilir.')
+    body = auth_client.post(f'{DRAFTS}suggest_precedents/', {'query': 'kiracının temerrüdü tahliye'}, format='json').json()
+    assert [row['title'] for row in body['results']] == ['Karar']
     assert auth_client.post(f'{DRAFTS}suggest_precedents/', {'query': ' '}, format='json').status_code == 400
 
 

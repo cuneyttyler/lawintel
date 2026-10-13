@@ -60,6 +60,10 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-a {
-  color: inherit;
+/* In the base layer, so a utility class on a link can still set its colour:
+   an unlayered rule would win over every Tailwind utility. */
+@layer base {
+  a {
+    color: inherit;
+  }
 }

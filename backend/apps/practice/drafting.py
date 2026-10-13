@@ -9,9 +9,10 @@ import re
 import zipfile
 from xml.sax.saxutils import escape
 
+from apps.documents.models import Document
 from apps.rag.services import build_sources, generate
 from apps.rag.verification import verify_answer
-from apps.search.retrieval import retrieve
+from apps.search.retrieval import dedup_by_content_hash, local_search
 
 from .models import PetitionTemplate
 
@@ -37,7 +38,14 @@ def render_template(template: PetitionTemplate, values: dict) -> str:
 
 
 def suggest_precedents(query: str, limit: int = 6) -> list:
-    return retrieve(query, limit=limit) if query.strip() else []
+    """Court decisions from our own index for a dispute described in words.
+    Decisions only: a statute is not a precedent, and the wider retrieval
+    used for chat also brings back loosely related legislation. Nothing is
+    fetched from the live sites for this."""
+    if not query.strip():
+        return []
+    decisions = Document.objects.filter(doc_type=Document.DocType.DECISION)
+    return dedup_by_content_hash(local_search(decisions, query, limit=limit * 3)['documents'])[:limit]
 
 
 def citation_line(document) -> str:

@@ -25,7 +25,7 @@ Local URLs: frontend `http://localhost:5181/`, API `http://127.0.0.1:5001/api/v1
 
 Source: [PublicLayout.vue](../frontend/src/layouts/PublicLayout.vue)
 
-- **Front page** (`/`): what the product does and what it should not be relied on for.
+- **Front page** (`/`): a hero with a screenshot of search, a facts strip, nine feature cards, sections on AI Sohbet, the decision page, the petition editor and the matter board (each with a screenshot of the real screen), how an answer is checked, the plans as the server defines them, what works today and what is still to come, questions and answers, and a sign-up call. The screenshots are regenerated with `frontend/scripts/landing-screenshots.cjs`, whose header says what in them is sample data.
 - **Planlar** (`/fiyatlar`): the three plans and their monthly allowances, read from the server. No prices and no way to buy: paid plans say they are not open yet.
 - **Hesaplama Araçları** (`/hesaplama`): the same three calculators as in the app, without signing in. Nothing is recorded for a visitor.
 - **Yardım** (`/yardim`): questions and answers.
@@ -158,7 +158,7 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 - **New draft**: choose a template and optionally a matter; the form is built from the template's fields and pre-filled from the matter where it can be. A field left blank appears in the text as `[alan_adı]`.
 - **Draft list** with open and delete.
 - **Editor**: the title and the text, saved automatically about a second after typing stops, with a save-state line ("Kaydedildi", "Kaydediliyor…", "Kaydedilemedi" with a retry).
-- **Emsal karar öner**: searches the index for the subject of the dispute; "Atfı taslağa ekle" inserts a citation line at the cursor.
+- **Emsal karar öner**: searches the index for court decisions (not legislation) on the subject of the dispute; "Atfı taslağa ekle" inserts a citation line at the cursor.
 - **Açıklamalar bölümünü yapay zekâya yazdır**: from a statement of the facts (at least 20 characters) and the request, proposes an "açıklamalar" section based on decisions in the index. The proposal lists the sources it was given, shows a warning for any reference not found in them, and enters the draft only through "Öneriyi taslağa ekle".
 - **Export**: "Word olarak indir" (.docx); "Yazdır / PDF olarak kaydet" (the browser's print dialog, printing the petition only); "UDF olarak indir (deneysel)".
 - A permanent notice that this is a draft the signing lawyer must check.
