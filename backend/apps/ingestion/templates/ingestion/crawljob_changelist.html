@@ -4,9 +4,10 @@
 <div style="margin-bottom: 24px; padding: 16px 20px; border: 1px solid var(--border-color, #ccc); border-radius: 6px; background: var(--body-bg, #fff);">
   <h2 style="margin-top: 0;">Yeni Crawl Başlat</h2>
   <p style="color: #666; font-size: 13px; max-width: 70ch;">
-    AYM tam arşivi tarayabilir (anahtar kelime gerekmez — kaynak listesinden "AYM" seçin, alan boş kalsın).
-    Yargıtay, Danıştay ve mevzuat.gov.tr boş sorguyu reddediyor (doğrudan test edildi); bu kaynaklar için
-    anahtar kelime taraması yapılır — boş bırakılırsa varsayılan liste kullanılır.
+Bu form her kaynağın varsayılan taramasını başlatır: Anayasa Mahkemesi için tam liste, diğerleri için
+    anahtar kelime taraması (boş bırakılırsa varsayılan liste). Tarih aralığıyla eksiksiz tarama, duraklatma,
+    sürdürme ve iptal için uygulamanın kendi Admin Paneli → Crawler sayfasını kullanın. Bir kaynağın bitmemiş
+    taraması varken yenisi başlatılmaz.
   </p>
   <form method="post" action="{% url 'admin:ingestion_crawljob_start' %}">
     {% csrf_token %}

@@ -18,7 +18,7 @@ COMPOSE := $(shell command -v docker >/dev/null 2>&1 && echo "docker compose" ||
 
 .PHONY: help install install-backend install-frontend venv \
         services stop-services migrate seed superuser \
-        dev dev-backend dev-frontend serve worker beat worker-check stop status \
+        dev dev-backend dev-frontend serve worker beat worker-check embed stop status \
         test test-live e2e e2e-install lint \
         tunnel stop-tunnel tunnel-cf stop-tunnel-cf
 
@@ -32,7 +32,7 @@ help:
 	@echo "  make superuser        create a Django admin superuser"
 	@echo ""
 	@echo "Local dev (fixed ports: backend $(BACKEND_PORT), frontend $(FRONTEND_PORT)):"
-	@echo "  make dev              start both in the background (logs: backend.dev.log, frontend.dev.log)"
+	@echo "  make dev              start backend, frontend and a worker in the background (logs: *.dev.log)"
 	@echo "  make dev-backend      start backend only, in the foreground"
 	@echo "  make dev-frontend     start frontend only, in the foreground"
 	@echo "  make status           show what's listening on the dev ports"
@@ -41,6 +41,7 @@ help:
 	@echo "  make worker           run a Celery worker in the foreground"
 	@echo "  make beat             run the Celery beat scheduler in the foreground"
 	@echo "  make worker-check     send a test task and wait for a worker to answer"
+	@echo "  make embed            compute embeddings for documents that lack one, once"
 	@echo ""
 	@echo "Quality:"
 	@echo "  make test             run backend tests (needs 'make services')"
@@ -111,11 +112,15 @@ dev: stop
 	@echo "Starting backend (:$(BACKEND_PORT)) and frontend (:$(FRONTEND_PORT)) in the background..."
 	@(cd backend && $(HF_CACHE_ENV) ./venv/Scripts/python.exe manage.py runserver $(BACKEND_PORT) > ../backend.dev.log 2>&1 &)
 	@(cd frontend && npm run dev > ../frontend.dev.log 2>&1 &)
+	@(cd backend && $(HF_CACHE_ENV) ./venv/Scripts/python.exe -m celery -A config worker --pool=solo --loglevel=info > ../worker.dev.log 2>&1 &)
 	@sleep 4
 	@echo "Backend:  http://127.0.0.1:$(BACKEND_PORT)   (log: backend.dev.log)"
 	@echo "Frontend: http://localhost:$(FRONTEND_PORT)   (log: frontend.dev.log)"
+	@echo "Worker:   crawls started from the admin panel run here   (log: worker.dev.log)"
 	@echo "(Django can take a few more seconds to finish binding on a cold start — 'make status' to confirm.)"
-	@echo "Run 'make stop' to stop both."
+	@echo "The scheduler is not started: run 'make beat' for the nightly crawls and the embedding"
+	@echo "backlog, or 'make embed' to work through the embedding backlog once."
+	@echo "Run 'make stop' to stop all three."
 
 # Production-style processes, each in the foreground. `--pool=solo` because
 # Celery's default prefork pool does not work on Windows; on Linux (CI,
@@ -128,6 +133,11 @@ worker:
 
 beat:
 	cd backend && ./venv/Scripts/python.exe -m celery -A config beat --loglevel=info
+
+# Works through the embedding backlog once, in this process. The same task
+# the scheduler runs every two minutes; loads the embedding model (~1 GB).
+embed:
+	cd backend && $(HF_CACHE_ENV) ./venv/Scripts/python.exe -c "import django; django.setup(); from apps.search.tasks import embed_pending_documents as t; print(t(), 'documents embedded')"
 
 worker-check:
 	cd backend && ./venv/Scripts/python.exe -c "import django; django.setup(); from apps.api.tasks import ping; print(ping.delay().get(timeout=20))"
@@ -168,6 +178,11 @@ stop:
 			echo "Nothing listening on port $$port"; \
 		fi; \
 	done
+	@# The worker and scheduler listen on no port, so find them by command line.
+	@pids=$$(wmic process where "name='python.exe' and CommandLine like '%celery -A config%'" get ProcessId 2>/dev/null | grep -oE '[0-9]+'); \
+	if [ -n "$$pids" ]; then \
+		for pid in $$pids; do taskkill //PID $$pid //F >/dev/null 2>&1 && echo "Stopped Celery process (PID $$pid)" || true; done; \
+	fi
 
 # ---------------------------------------------------------------------------
 # Public tunnel (localtunnel)

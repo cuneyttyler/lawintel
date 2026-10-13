@@ -5,6 +5,7 @@ import { listNormTypes, streamSearch, type SearchStage } from '@/api/documents'
 import type { DocumentListItem } from '@/api/types'
 import DocumentCard from '@/components/DocumentCard.vue'
 import SearchProgressSteps from '@/components/SearchProgressSteps.vue'
+import SourceFreshness from '@/components/SourceFreshness.vue'
 
 // Mevzuat Arama, split out from karar search (product.md §14.3 feedback #6)
 // — a different task (legislation vs case law), with its own filter that
@@ -123,6 +124,7 @@ onMounted(() => {
           </button>
         </div>
       </div>
+      <SourceFreshness source-type="legislation" />
     </form>
 
     <SearchProgressSteps v-if="loading" :active-stage="activeStage" class="mb-4" />

@@ -1,6 +1,6 @@
 """The two staff-only API surfaces: the crawler and the AI provider settings."""
 
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from django.utils import timezone
@@ -9,7 +9,7 @@ from apps.ingestion.models import CrawlJob
 from apps.rag.models import AIProviderConfig
 from apps.rag.providers import ProviderError
 
-from .factories import SourceFactory
+from .factories import DocumentFactory, SourceFactory
 
 pytestmark = pytest.mark.django_db
 
@@ -36,9 +36,9 @@ def test_admin_endpoints_reject_anonymous_requests(api_client, method, url):
 
 @pytest.fixture
 def started_jobs(monkeypatch):
-    """Stands in for the background crawl so creating a job starts nothing."""
+    """Stands in for queueing the crawl, so creating a job runs nothing."""
     started = []
-    monkeypatch.setattr('apps.ingestion.views.start_crawl_job_async', started.append)
+    monkeypatch.setattr('apps.ingestion.crawler.start_job', lambda job: started.append(job.id))
     return started
 
 
@@ -55,13 +55,67 @@ def test_start_keyword_crawl(staff_client, staff_user, started_jobs):
     assert started_jobs == [job.id]
     body = response.json()
     assert (body['status'], body['source_key'], body['requested_by_email']) == ('pending', 'tr-yargitay', staff_user.email)
+    assert body['progress'] == {'units_done': 0, 'units_total': 2}
 
 
-def test_aym_crawl_is_a_full_archive_run_and_ignores_keywords(staff_client, started_jobs):
-    source = SourceFactory(key='tr-aym', name='Anayasa Mahkemesi')
-    staff_client.post(JOBS, {'source': source.id, 'seed_keywords': ['kira']}, format='json')
+def test_start_date_range_crawl(staff_client, started_jobs):
+    source = SourceFactory(key='tr-yargitay')
+    response = staff_client.post(JOBS, {
+        'source': source.id, 'mode': 'date_range', 'date_from': '2024-03-01', 'date_to': '2024-03-10',
+        'page_size': 100, 'seed_keywords': ['yok sayılır'],
+    }, format='json')
+
+    assert response.status_code == 201
+    job = CrawlJob.objects.get()
+    assert (job.mode, str(job.date_from), str(job.date_to), job.seed_keywords) == (
+        'date_range', '2024-03-01', '2024-03-10', [])
+    assert response.json()['progress'] == {'units_done': 0, 'units_total': 10}
+
+
+@pytest.mark.parametrize('payload,field', [
+    ({'mode': 'date_range'}, 'date_from'),
+    ({'mode': 'date_range', 'date_from': '2024-03-01'}, 'date_from'),
+    ({'mode': 'date_range', 'date_from': '2024-03-10', 'date_to': '2024-03-01'}, 'date_from'),
+    ({'mode': 'date_range', 'date_from': '2024-03-01', 'date_to': '2999-01-01'}, 'date_to'),
+    ({'mode': 'full'}, 'mode'),                    # Yargıtay has no full listing
+    ({'mode': 'not-a-mode'}, 'mode'),
+])
+def test_crawl_validation(staff_client, started_jobs, payload, field):
+    source = SourceFactory(key='tr-yargitay')
+    response = staff_client.post(JOBS, {'source': source.id, **payload}, format='json')
+    assert response.status_code == 400
+    assert field in response.json()
+    assert started_jobs == [] and not CrawlJob.objects.exists()
+
+
+def test_source_default_mode_is_its_full_listing_where_it_has_one(staff_client, started_jobs):
+    aym = SourceFactory(key='tr-aym', name='Anayasa Mahkemesi')
+    staff_client.post(JOBS, {'source': aym.id, 'seed_keywords': ['kira']}, format='json')
     job = CrawlJob.objects.get()
     assert (job.mode, job.seed_keywords) == ('full', [])
+
+
+def test_aym_cannot_be_crawled_by_date_or_keyword(staff_client, started_jobs):
+    aym = SourceFactory(key='tr-aym')
+    for mode in ('date_range', 'seed_keywords'):
+        response = staff_client.post(JOBS, {
+            'source': aym.id, 'mode': mode, 'date_from': '2024-01-01', 'date_to': '2024-01-02',
+        }, format='json')
+        assert response.status_code == 400
+
+
+def test_only_one_unfinished_crawl_per_source(staff_client, started_jobs):
+    yargitay, danistay = SourceFactory(key='tr-yargitay'), SourceFactory(key='tr-danistay')
+    assert staff_client.post(JOBS, {'source': yargitay.id}, format='json').status_code == 201
+
+    again = staff_client.post(JOBS, {'source': yargitay.id}, format='json')
+    other = staff_client.post(JOBS, {'source': danistay.id}, format='json')
+
+    assert again.status_code == 400 and 'source' in again.json()
+    assert other.status_code == 201
+
+    CrawlJob.objects.filter(source=yargitay).update(status='done')
+    assert staff_client.post(JOBS, {'source': yargitay.id}, format='json').status_code == 201
 
 
 def test_crawl_limits_are_clamped(staff_client, started_jobs):
@@ -71,16 +125,17 @@ def test_crawl_limits_are_clamped(staff_client, started_jobs):
     assert (job.max_pages, job.page_size) == (300, 100)
 
 
-def test_crawl_requires_a_known_source(staff_client, started_jobs):
+def test_crawl_requires_a_known_source_with_an_adapter(staff_client, started_jobs):
     assert staff_client.post(JOBS, {'source': 999_999}, format='json').status_code == 400
     assert staff_client.post(JOBS, {}, format='json').status_code == 400
+    no_adapter = SourceFactory(key='tr-sayistay', name='Sayıştay')
+    assert staff_client.post(JOBS, {'source': no_adapter.id}, format='json').status_code == 400
     assert started_jobs == []
 
 
 def test_crawl_jobs_are_listed_newest_first_and_cannot_be_edited(staff_client, started_jobs):
-    source = SourceFactory()
-    first = staff_client.post(JOBS, {'source': source.id}, format='json').json()
-    second = staff_client.post(JOBS, {'source': source.id}, format='json').json()
+    first = staff_client.post(JOBS, {'source': SourceFactory(key='tr-yargitay').id}, format='json').json()
+    second = staff_client.post(JOBS, {'source': SourceFactory(key='tr-danistay').id}, format='json').json()
     # Two rows created back to back can share a timestamp on Windows' clock.
     CrawlJob.objects.filter(id=first['id']).update(created_at=timezone.now() - timedelta(minutes=5))
 
@@ -91,9 +146,68 @@ def test_crawl_jobs_are_listed_newest_first_and_cannot_be_edited(staff_client, s
     assert staff_client.delete(f'{JOBS}{first["id"]}/').status_code == 405
 
 
+def test_pause_resume_and_cancel_a_crawl(staff_client, started_jobs):
+    job = CrawlJob.objects.create(source=SourceFactory(key='tr-yargitay'), mode='seed_keywords', status='running')
+    url = f'{JOBS}{job.id}/'
+
+    assert staff_client.post(f'{url}pause/').json()['status'] == 'paused'
+    assert staff_client.post(f'{url}pause/').status_code == 409          # already paused
+
+    resumed = staff_client.post(f'{url}resume/')
+    assert resumed.json()['status'] == 'running'
+    assert started_jobs == [job.id]                                      # the chain was queued again
+    assert staff_client.post(f'{url}resume/').status_code == 409         # not paused any more
+
+    assert staff_client.post(f'{url}cancel/').json()['status'] == 'cancelled'
+    assert staff_client.post(f'{url}cancel/').status_code == 409         # already over
+    assert staff_client.post(f'{url}resume/').status_code == 409
+
+
+@pytest.mark.parametrize('action', ['pause', 'resume', 'cancel'])
+def test_crawl_controls_are_staff_only(auth_client, action):
+    job = CrawlJob.objects.create(source=SourceFactory(), mode='seed_keywords', status='running')
+    assert auth_client.post(f'{JOBS}{job.id}/{action}/').status_code == 403
+    job.refresh_from_db()
+    assert job.status == 'running'
+
+
 def test_default_keywords(staff_client):
     keywords = staff_client.get(f'{JOBS}default_keywords/').json()['keywords']
     assert 'tazminat' in keywords and len(keywords) >= 20
+
+
+# --- coverage ----------------------------------------------------------------
+
+COVERAGE = '/api/v1/ingestion/coverage/'
+
+
+def test_coverage_is_staff_only(auth_client, api_client):
+    assert auth_client.get(COVERAGE).status_code == 403
+    assert api_client.get(COVERAGE).status_code == 401
+
+
+def test_coverage_reports_each_sources_holdings(staff_client):
+    yargitay = SourceFactory(key='tr-yargitay')
+    DocumentFactory(source=yargitay, decision_date=date(2019, 5, 1), court_chamber='3. Hukuk Dairesi')
+    DocumentFactory(source=yargitay, decision_date=date(2025, 2, 1), court_chamber='9. Hukuk Dairesi',
+                    embedding=[0.1] * 384)
+    DocumentFactory(source=yargitay, decision_date=date(2022, 1, 1), court_chamber='9. Hukuk Dairesi')
+    done = CrawlJob.objects.create(source=yargitay, mode='seed_keywords', status='done', finished_at=timezone.now())
+    CrawlJob.objects.create(source=yargitay, mode='seed_keywords', status='error')
+    running = CrawlJob.objects.create(source=yargitay, mode='seed_keywords', status='running')
+
+    body = staff_client.get(COVERAGE).json()
+    row = next(s for s in body['sources'] if s['key'] == 'tr-yargitay')
+    empty = next(s for s in body['sources'] if s['key'] == 'tr-aym')
+
+    assert (row['documents'], row['without_embedding'], row['chambers']) == (3, 2, 2)
+    assert (row['earliest_decision'], row['latest_decision']) == ('2019-05-01', '2025-02-01')
+    assert row['crawl_modes'] == ['date_range', 'seed_keywords']
+    assert row['active_job'] == str(running.id)
+    assert row['failed_jobs'] == 1
+    assert row['last_completed_crawl'].startswith(done.finished_at.date().isoformat())
+    assert (empty['documents'], empty['active_job'], empty['earliest_decision']) == (0, None, None)
+    assert (body['total_documents'], body['total_without_embedding']) == (3, 2)
 
 
 # --- AI provider settings ----------------------------------------------------

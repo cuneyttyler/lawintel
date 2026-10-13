@@ -17,8 +17,11 @@ import respx
 from apps.search.adapters import (
     ADAPTER_REGISTRY,
     AymAdapter,
+    CrawlUnit,
     DanistayAdapter,
+    EmsalAdapter,
     MevzuatAdapter,
+    SourceUnavailable,
     YargitayAdapter,
     _strip_html,
 )
@@ -40,7 +43,7 @@ def no_crawl_delay(monkeypatch):
 
 
 def test_every_registered_source_has_an_adapter_with_a_matching_key():
-    assert set(ADAPTER_REGISTRY) == {'tr-yargitay', 'tr-danistay', 'tr-mevzuat', 'tr-aym'}
+    assert set(ADAPTER_REGISTRY) == {'tr-yargitay', 'tr-emsal', 'tr-danistay', 'tr-mevzuat', 'tr-aym'}
     for key, adapter_cls in ADAPTER_REGISTRY.items():
         assert adapter_cls.source_key == key
 
@@ -240,6 +243,147 @@ def test_aym_bulk_crawl_pages_the_archive_without_a_keyword():
     assert all(d.full_text and d.doc_type == 'decision' for d in docs)
 
 
+# --- listing by unit (what the crawler drives) -------------------------------
+
+@respx.mock
+def test_yargitay_day_listing_uses_the_detailed_search_with_no_keyword():
+    route = respx.post(f'{YargitayAdapter.BASE_URL}/aramadetaylist').mock(
+        return_value=httpx.Response(200, text=_fixture('yargitay_day.json')),
+    )
+    listing = YargitayAdapter().list_page(CrawlUnit('day', '2024-03-04'), page=2, page_size=3)
+
+    sent = json.loads(route.calls.last.request.content)['data']
+    assert (sent['arananKelime'], sent['baslangicTarihi'], sent['bitisTarihi']) == ('', '04.03.2024', '04.03.2024')
+    assert (sent['pageSize'], sent['pageNumber']) == (3, 3)   # pages are 0-based here, 1-based on the site
+
+    recorded = json.loads(_fixture('yargitay_day.json'))['data']
+    assert [stub.external_id for stub in listing.stubs] == [row['id'] for row in recorded['data']]
+    assert all(stub.metadata['decision_date'] == date(2024, 3, 4) for stub in listing.stubs)
+    assert listing.has_more == ((2 + 1) * 3 < recorded['recordsTotal'])
+
+
+@respx.mock
+def test_keyword_listing_reports_more_pages_from_the_sites_total():
+    respx.post(f'{YargitayAdapter.BASE_URL}/aramalist').mock(
+        return_value=httpx.Response(200, text=_fixture('yargitay_search.json')),
+    )
+    listing = YargitayAdapter().list_page(CrawlUnit('keyword', 'kira'), page=0, page_size=2)
+    assert len(listing.stubs) == 2 and listing.has_more is True
+    assert listing.stubs[0].metadata['search_query'] == 'kira'
+
+
+@respx.mock
+def test_an_empty_page_ends_the_unit():
+    respx.post(f'{YargitayAdapter.BASE_URL}/aramadetaylist').mock(
+        return_value=httpx.Response(200, json={'data': {'data': [], 'recordsTotal': 1859}}),
+    )
+    listing = YargitayAdapter().list_page(CrawlUnit('day', '2024-03-04'), page=50, page_size=100)
+    assert listing.stubs == [] and listing.has_more is False
+
+
+@respx.mock
+def test_emsal_day_listing_keeps_the_full_court_name_and_finality():
+    route = respx.post(f'{EmsalAdapter.BASE_URL}/aramadetaylist').mock(
+        return_value=httpx.Response(200, text=_fixture('emsal_day.json')),
+    )
+    listing = EmsalAdapter().list_page(CrawlUnit('day', '2024-03-04'), page=0, page_size=3)
+
+    assert json.loads(route.calls.last.request.content)['data']['baslangicTarihi'] == '04.03.2024'
+    row = json.loads(_fixture('emsal_day.json'))['data']['data'][0]
+    stub = listing.stubs[0]
+    assert stub.metadata['court_chamber'] == row['daire']
+    assert 'Bölge Adliye Mahkemesi' in stub.metadata['court_chamber']
+    assert stub.metadata['finality'] == row['durum']
+    assert stub.title.startswith(row['daire'])        # no "Yargıtay" prefix on a BAM decision
+    assert stub.url.startswith('https://emsal.uyap.gov.tr/getDokuman')
+
+
+@respx.mock
+def test_emsal_document_becomes_clean_text_and_carries_finality():
+    respx.get(f'{EmsalAdapter.BASE_URL}/getDokuman').mock(
+        return_value=httpx.Response(200, text=_fixture('emsal_document.json')),
+    )
+    meta = {'court_chamber': 'Antalya Bölge Adliye Mahkemesi 4. Hukuk Dairesi', 'esas_no': '2024/806',
+            'karar_no': '2024/325', 'finality': 'KESİNLEŞTİ'}
+    doc = EmsalAdapter().fetch_document('1002512100', metadata=meta)
+
+    assert _looks_like_clean_text(doc.full_text) and len(doc.full_text) > 300
+    assert doc.finality == 'KESİNLEŞTİ'
+    assert doc.title == 'Antalya Bölge Adliye Mahkemesi 4. Hukuk Dairesi E.2024/806 K.2024/325'
+
+
+@respx.mock
+def test_danistay_day_listing():
+    route = respx.post(f'{DanistayAdapter.BASE_URL}/aramadetaylist').mock(
+        return_value=httpx.Response(200, text=_fixture('danistay_search.json')),
+    )
+    listing = DanistayAdapter().list_page(CrawlUnit('day', '2024-03-04'), page=0, page_size=2)
+
+    sent = json.loads(route.calls.last.request.content)['data']
+    assert (sent['andKelimeler'], sent['orKelimeler'], sent['baslangicTarihi']) == ([], [], '04.03.2024')
+    row = json.loads(_fixture('danistay_search.json'))['data']['data'][0]
+    assert listing.stubs[0].metadata['court_chamber'] == row['daireKurul']
+    assert listing.stubs[0].title.startswith('Danıştay ')
+
+
+@respx.mock
+def test_mevzuat_lists_a_whole_legislation_type_without_a_search_phrase():
+    route = respx.post(f'{MevzuatAdapter.BASE_URL}/anasayfa/MevzuatDatatable').mock(
+        return_value=httpx.Response(200, text=_fixture('mevzuat_norm_type.json')),
+    )
+    listing = MevzuatAdapter().list_page(CrawlUnit('norm_type', '2'), page=1, page_size=3)
+
+    sent = json.loads(route.calls.last.request.content)
+    assert (sent['parameters'], sent['start'], sent['length']) == ({'MevzuatTur': 2}, 3, 3)
+    recorded = json.loads(_fixture('mevzuat_norm_type.json'))
+    assert listing.stubs[0].title == recorded['data'][0]['mevAdi']
+    assert listing.stubs[0].metadata['norm_type'] == recorded['data'][0]['mevzuatTurEnumString']
+    assert listing.has_more == ((1 + 1) * 3 < recorded['recordsTotal'])
+
+
+@respx.mock
+def test_aym_listing_rows_arrive_with_their_document():
+    respx.post(f'{AymAdapter.BASE_URL}/core/public/search').mock(
+        return_value=httpx.Response(200, text=_fixture('aym_search.json')),
+    )
+    listing = AymAdapter().list_page(CrawlUnit('all'), page=0, page_size=5)
+    stub = listing.stubs[0]
+    assert stub.document is not None
+    assert stub.document.full_text and stub.document.title == stub.title
+    assert listing.has_more is True
+
+
+@pytest.mark.parametrize('adapter_cls,unit', [
+    (YargitayAdapter, CrawlUnit('all')),
+    (DanistayAdapter, CrawlUnit('norm_type', '1')),
+    (MevzuatAdapter, CrawlUnit('day', '2024-03-04')),
+    (AymAdapter, CrawlUnit('keyword', 'kira')),
+])
+def test_listing_a_unit_kind_the_source_lacks_is_an_error(adapter_cls, unit):
+    assert unit.kind not in adapter_cls.crawl_unit_kinds
+    with pytest.raises(ValueError):
+        adapter_cls().list_page(unit, 0, 10)
+
+
+@respx.mock
+@pytest.mark.parametrize('response', [
+    httpx.Response(503),
+    httpx.Response(200, text='<html>Bakım çalışması</html>'),
+    httpx.Response(200, json=['not', 'an', 'object']),
+])
+def test_a_failed_listing_raises_instead_of_looking_empty(response):
+    respx.route().mock(return_value=response)
+    with pytest.raises(SourceUnavailable):
+        YargitayAdapter().list_page(CrawlUnit('day', '2024-03-04'), 0, 10)
+
+
+@respx.mock
+def test_a_listing_network_error_raises_source_unavailable():
+    respx.route().mock(side_effect=httpx.ConnectTimeout('timed out'))
+    with pytest.raises(SourceUnavailable):
+        MevzuatAdapter().list_page(CrawlUnit('norm_type', '1'), 0, 10)
+
+
 # --- failures ----------------------------------------------------------------
 
 @respx.mock
@@ -270,6 +414,7 @@ def test_document_fetch_returns_none_when_the_site_fails(adapter_cls):
     (YargitayAdapter, 'kira'),
     (DanistayAdapter, 'vergi'),
     (MevzuatAdapter, 'kira'),
+    (EmsalAdapter, 'kira'),
     (AymAdapter, 'başvuru'),
 ])
 def test_live_site_still_answers_in_the_expected_format(adapter_cls, query):
@@ -278,3 +423,18 @@ def test_live_site_still_answers_in_the_expected_format(adapter_cls, query):
     assert results, f'{adapter_cls.__name__} returned nothing for a common term — format may have changed'
     doc = adapter.fetch_document(results[0].external_id, metadata=results[0].metadata)
     assert doc is not None and _looks_like_clean_text(doc.full_text)
+
+
+@pytest.mark.live
+@pytest.mark.parametrize('adapter_cls', [YargitayAdapter, DanistayAdapter, EmsalAdapter])
+def test_live_site_still_lists_a_day_without_a_keyword(adapter_cls):
+    """The whole date-range crawl rests on this endpoint accepting no search term."""
+    listing = adapter_cls().list_page(CrawlUnit('day', '2024-03-04'), 0, 5)
+    assert listing.stubs, f'{adapter_cls.__name__}: no decisions listed for a known working day'
+    assert all(stub.metadata['decision_date'] == date(2024, 3, 4) for stub in listing.stubs)
+
+
+@pytest.mark.live
+def test_live_mevzuat_still_lists_a_type_without_a_phrase():
+    listing = MevzuatAdapter().list_page(CrawlUnit('norm_type', '1'), 0, 5)
+    assert len(listing.stubs) == 5 and listing.has_more

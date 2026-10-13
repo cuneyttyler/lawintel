@@ -11,4 +11,7 @@ EMBEDDINGS_ENABLED = False
 ANTHROPIC_API_KEY = ''
 
 CORS_ALLOWED_ORIGINS = ['http://localhost:5191', 'http://127.0.0.1:5191']
-CELERY_TASK_ALWAYS_EAGER = True
+# Queued tasks go nowhere: starting a crawl from the browser tests must
+# create the job without a worker ever running it against a real site.
+CELERY_BROKER_URL = 'memory://'
+CELERY_RESULT_BACKEND = 'cache+memory://'

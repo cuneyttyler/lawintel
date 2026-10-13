@@ -32,15 +32,14 @@ The index holds a few hundred documents, almost all ingested as a side effect of
   - Anayasa Mahkemesi: the full archive, about 25,000 decisions. The site allows a blank paginated query, so this is a complete backfill.
   - mevzuat.gov.tr: all laws, decree-laws, regulations and communiqués in force.
   - Yargıtay and Danıştay: at least one million decisions combined, growing continuously after launch. These sites reject blank queries, so coverage is built by crawling a large keyword list at depth.
-  - Bölge Adliye and Bölge İdare Mahkemeleri: added as a new source if a crawlable endpoint exists. This needs investigation.
-- **A much larger seed-keyword list.** The current default has 25 terms. Reaching a million decisions needs thousands, generated from statute article headings, chamber names and legal topic lists, and from terms users search for that return little.
-- **Enumeration where possible.** Investigate whether Yargıtay and Danıştay can be walked by chamber and year, or by esas-number range, which would give complete coverage where keywords give a sample.
+  - Bölge Adliye Mahkemeleri and first-instance courts: added as a new source from UYAP Emsal (`emsal.uyap.gov.tr`), which lists by date like Yargıtay does. Bölge İdare Mahkemeleri have no source yet.
+- **Crawling by date, not by keyword.** Yargıtay, Danıştay and UYAP Emsal each have a detailed-search endpoint that lists every decision in a date range with no search term (verified October 2026). Coverage is therefore built by walking the calendar, one day at a time, and can be complete. Keyword crawling stays available for targeted top-ups, fed by the terms users search for that return nothing.
 - **Scheduled incremental crawls.** A daily job per source that fetches decisions published since the last run, so the corpus stays current without anyone starting it.
 - **A proper job runner.** Crawls move out of the web server process into a task queue with workers, so a crawl survives a server restart, can be paused and resumed, and several can run at once.
 - **Polite crawling.** Per-source rate limits, backoff on errors, and a circuit breaker that pauses a source after repeated failures.
 - **PostgreSQL in place of SQLite**, with full-text search and a vector index. Substring matching over every row will not work at a million documents.
 - **Embeddings computed at ingestion** for every document, stored in the vector index, so semantic search covers the whole corpus.
-- **Full text for AYM decisions.** The adapter currently stores only the summary field because the full opinion is a PDF. v2 extracts the PDF text.
+- **Full text for AYM decisions.** The adapter currently stores only the summary field. The endpoint that serves the full opinion has not been found; it needs a browser network capture.
 - **Duplicate handling at scale.** The content-hash check stays. Add near-duplicate grouping by embedding similarity so serial lawsuits collapse into one result.
 - **A coverage dashboard** in the admin panel: document count per source and per chamber, date range covered, last successful crawl, failure counts.
 - **Source freshness shown to users**: "Yargıtay: last updated on …" on the search pages.

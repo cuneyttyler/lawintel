@@ -1,22 +1,24 @@
+from django.db.models import Count, Max, Min, Q
 from rest_framework import mixins, permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
-from .crawler import DEFAULT_SEED_KEYWORDS, start_crawl_job_async
+from apps.documents.models import Document
+from apps.jurisdictions.models import Source
+from apps.search.adapters import ADAPTER_REGISTRY
+
+from . import crawler
 from .models import CrawlJob
 from .serializers import CrawlJobCreateSerializer, CrawlJobSerializer
-
-_AYM_KEY = 'tr-aym'
 
 
 class CrawlJobViewSet(
     mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.CreateModelMixin, viewsets.GenericViewSet,
 ):
-    """The frontend admin panel's crawler tab (product.md §14.1) — replaces
-    the Django-admin-only crawler page with a real API so the same crawler
-    is reachable from the app itself (frontend port), not just :5001/admin/.
-    No update/delete: a job is either running or it's history, nothing to
-    edit after the fact."""
+    """The admin panel's crawler tab (product.md §14.1). A job cannot be
+    edited or deleted — it is running, stopped, or history — but it can be
+    paused, resumed and cancelled through the actions below."""
 
     permission_classes = [permissions.IsAdminUser]
     queryset = CrawlJob.objects.select_related('source', 'requested_by')
@@ -26,25 +28,84 @@ class CrawlJobViewSet(
             return CrawlJobCreateSerializer
         return CrawlJobSerializer
 
-    def perform_create(self, serializer):
-        source = serializer.validated_data['source']
-        is_aym = source.key == _AYM_KEY
-        seed_keywords = [] if is_aym else serializer.validated_data.get('seed_keywords') or []
-        job = serializer.save(
-            mode=CrawlJob.Mode.FULL if is_aym else CrawlJob.Mode.SEED_KEYWORDS,
-            seed_keywords=seed_keywords,
-            requested_by=self.request.user,
-        )
-        start_crawl_job_async(job.id)
-
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        self.perform_create(serializer)
+        job = serializer.save(requested_by=request.user)
+        crawler.start_job(job)
         # Re-serialize with the full (read) serializer so the frontend gets
         # status/timestamps back immediately, not just what it submitted.
-        return Response(CrawlJobSerializer(serializer.instance).data, status=status.HTTP_201_CREATED)
+        return Response(CrawlJobSerializer(job).data, status=status.HTTP_201_CREATED)
+
+    def _control(self, operation, refusal: str):
+        job = self.get_object()
+        if not operation(job):
+            return Response({'detail': refusal}, status=status.HTTP_409_CONFLICT)
+        job.refresh_from_db()
+        return Response(CrawlJobSerializer(job).data)
+
+    @action(detail=True, methods=['post'])
+    def pause(self, request, pk=None):
+        return self._control(crawler.pause_job, 'Yalnızca bekleyen veya çalışan bir tarama duraklatılabilir.')
+
+    @action(detail=True, methods=['post'])
+    def resume(self, request, pk=None):
+        return self._control(crawler.resume_job, 'Yalnızca duraklatılmış bir tarama sürdürülebilir.')
+
+    @action(detail=True, methods=['post'])
+    def cancel(self, request, pk=None):
+        return self._control(crawler.cancel_job, 'Bu tarama zaten sona ermiş.')
 
     @action(detail=False, methods=['get'])
     def default_keywords(self, request):
-        return Response({'keywords': DEFAULT_SEED_KEYWORDS})
+        return Response({'keywords': crawler.DEFAULT_SEED_KEYWORDS})
+
+
+class CoverageView(APIView):
+    """What the corpus holds, per source: how many documents, over what
+    dates, how fresh, and how much of it is still waiting for an embedding.
+    The admin panel's answer to "how complete are we?"."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def get(self, request):
+        stats = {
+            row['source_id']: row
+            for row in Document.objects.values('source_id').annotate(
+                documents=Count('id'),
+                without_embedding=Count('id', filter=Q(embedding__isnull=True)),
+                earliest=Min('decision_date'),
+                latest=Max('decision_date'),
+                chambers=Count('court_chamber', distinct=True, filter=~Q(court_chamber='')),
+                last_added=Max('fetched_at'),
+            )
+        }
+        sources = []
+        for source in Source.objects.filter(is_active=True).select_related('source_type').order_by('key'):
+            row = stats.get(source.id, {})
+            adapter_cls = ADAPTER_REGISTRY.get(source.key)
+            jobs = CrawlJob.objects.filter(source=source)
+            active = jobs.filter(status__in=CrawlJob.ACTIVE_STATUSES).first()
+            last_done = jobs.filter(status=CrawlJob.Status.DONE).order_by('-finished_at').first()
+            sources.append({
+                'id': source.id,
+                'key': source.key,
+                'name': source.name,
+                'source_type': source.source_type_id,
+                'crawl_modes': crawler.supported_modes(adapter_cls) if adapter_cls else [],
+                'documents': row.get('documents', 0),
+                'without_embedding': row.get('without_embedding', 0),
+                'earliest_decision': row.get('earliest'),
+                'latest_decision': row.get('latest'),
+                'chambers': row.get('chambers', 0),
+                'last_document_added': row.get('last_added'),
+                'last_synced_at': source.last_synced_at,
+                'last_completed_crawl': last_done.finished_at if last_done else None,
+                'active_job': str(active.id) if active else None,
+                'failed_jobs': jobs.filter(status=CrawlJob.Status.ERROR).count(),
+            })
+        return Response({
+            'total_documents': sum(s['documents'] for s in sources),
+            'total_without_embedding': sum(s['without_embedding'] for s in sources),
+            'sources': sources,
+        })

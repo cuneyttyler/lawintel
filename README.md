@@ -36,18 +36,20 @@ The containers publish PostgreSQL on port 5433 and Redis on 6380, so they do not
 ## Running
 
 ```
-make dev          # backend on :5001 and frontend on :5181, in the background
-make status       # confirm both are listening
+make dev          # backend on :5001, frontend on :5181 and a worker, in the background
+make status       # confirm the two servers are listening
 make stop
 ```
+
+Crawls started from Admin Paneli → Crawler run on the worker. `make dev` does not start the scheduler; run `make beat` for the nightly crawls and the embedding backlog, or `make embed` to work through the embedding backlog once.
 
 Open `http://localhost:5181/` and register. The API is at `http://127.0.0.1:5001/api/v1/` and the Django admin at `http://127.0.0.1:5001/admin/`.
 
 Background jobs and the production server, each in the foreground:
 
 ```
-make worker        # Celery worker
-make beat          # Celery scheduler
+make worker        # Celery worker (already started by `make dev`)
+make beat          # Celery scheduler: nightly crawls, embedding backlog every 2 minutes
 make worker-check  # sends a test task and prints "pong" when a worker answers
 make serve         # backend under uvicorn (ASGI), as it runs in production
 ```

@@ -3,8 +3,10 @@ from django.shortcuts import redirect
 from django.urls import path
 
 from apps.jurisdictions.models import Source
+from apps.search.adapters import ADAPTER_REGISTRY
 
-from .crawler import DEFAULT_SEED_KEYWORDS, start_crawl_job_async
+from . import crawler
+from .crawler import DEFAULT_SEED_KEYWORDS
 from .models import CrawlJob
 
 
@@ -13,8 +15,9 @@ class CrawlJobAdmin(admin.ModelAdmin):
     """The crawler page (product.md §14.1): the changelist for this model IS
     the admin panel's crawler UI — change_list_template injects a "start a
     new crawl" form above Django's normal list-of-jobs view, so starting and
-    monitoring crawls live in one place. Jobs run in a background thread
-    (apps.ingestion.crawler); refresh the page to see progress."""
+    monitoring crawls live in one place. Jobs run on the Celery worker
+    (apps.ingestion.tasks); refresh the page to see progress. Date-range
+    crawls, pause, resume and cancel are in the app's own admin panel."""
 
     change_list_template = 'ingestion/crawljob_changelist.html'
     list_display = (
@@ -40,19 +43,19 @@ class CrawlJobAdmin(admin.ModelAdmin):
     def start_crawl_view(self, request):
         if request.method == 'POST':
             source = Source.objects.filter(key=request.POST.get('source'), is_active=True).first()
-            if source is not None:
-                is_aym = source.key == 'tr-aym'
+            adapter_cls = ADAPTER_REGISTRY.get(source.key) if source is not None else None
+            if adapter_cls is not None and not crawler.has_active_job(source):
+                mode = crawler.default_mode_for(adapter_cls)
                 raw_keywords = request.POST.get('seed_keywords', '').strip()
-                keywords = [] if is_aym else [k.strip() for k in raw_keywords.split(',') if k.strip()]
+                keywords = [k.strip() for k in raw_keywords.split(',') if k.strip()]
                 max_pages = max(1, min(int(request.POST.get('max_pages') or 5), 300))
                 page_size = max(1, min(int(request.POST.get('page_size') or 20), 100))
                 job = CrawlJob.objects.create(
-                    source=source,
-                    mode=CrawlJob.Mode.FULL if is_aym else CrawlJob.Mode.SEED_KEYWORDS,
-                    seed_keywords=keywords, max_pages=max_pages, page_size=page_size,
-                    requested_by=request.user,
+                    source=source, mode=mode,
+                    seed_keywords=keywords if mode == CrawlJob.Mode.SEED_KEYWORDS else [],
+                    max_pages=max_pages, page_size=page_size, requested_by=request.user,
                 )
-                start_crawl_job_async(job.id)
+                crawler.start_job(job)
         return redirect('admin:ingestion_crawljob_changelist')
 
     def changelist_view(self, request, extra_context=None):

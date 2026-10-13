@@ -40,4 +40,10 @@ if __name__ == '__main__':
     call_command('migrate', verbosity=0)
     call_command('seed_sample_data', verbosity=0)
     call_command('seed_practice_data', verbosity=0)
+
+    from django.contrib.auth import get_user_model
+
+    get_user_model().objects.create_user(
+        email='staff@example.com', username='staff', password='e2e-staff-parola-123', is_staff=True,
+    )
     call_command('runserver', f'127.0.0.1:{port}', '--noreload')

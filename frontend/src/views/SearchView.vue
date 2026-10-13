@@ -6,6 +6,7 @@ import { listSources } from '@/api/jurisdictions'
 import type { DocumentListItem, Source } from '@/api/types'
 import DocumentCard from '@/components/DocumentCard.vue'
 import SearchProgressSteps from '@/components/SearchProgressSteps.vue'
+import SourceFreshness from '@/components/SourceFreshness.vue'
 
 // Karar Arama only (product.md §14.3 feedback #6) — mevzuat has its own
 // view (MevzuatSearchView.vue) so this never mixes doc_type=legislation in.
@@ -198,6 +199,7 @@ onMounted(() => {
           </button>
         </div>
       </details>
+      <SourceFreshness source-type="court_decision" />
     </form>
 
     <SearchProgressSteps v-if="loading" :active-stage="activeStage" class="mb-4" />

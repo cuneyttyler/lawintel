@@ -1,9 +1,16 @@
 import uuid
 
+from django.contrib.postgres.indexes import GinIndex
+from django.contrib.postgres.search import SearchVector, SearchVectorField
 from django.db import models
+from pgvector.django import HnswIndex, VectorField
 
 from apps.jurisdictions.models import Source
 from apps.search.text import compute_content_hash, normalize_turkish
+
+
+# intfloat/multilingual-e5-small (apps.search.embeddings).
+EMBEDDING_DIMENSIONS = 384
 
 
 class Document(models.Model):
@@ -37,6 +44,11 @@ class Document(models.Model):
     # feedback #7-8: mevzuat norm hierarchy).
     norm_type = models.CharField(max_length=100, blank=True)
 
+    # Whether the decision is final, where the source says so (UYAP Emsal
+    # reports 'KESİNLEŞTİ' / 'KESİNLEŞMEDİ' per decision). Stored verbatim;
+    # it is the status as of `fetched_at`, not a live value.
+    finality = models.CharField(max_length=30, blank=True)
+
     full_text = models.TextField()
     summary = models.TextField(blank=True)
     content_hash = models.CharField(max_length=64, blank=True)
@@ -55,12 +67,37 @@ class Document(models.Model):
     # back onto the row (apps.search.retrieval.deep_search_rerank) — NOT at
     # ingestion time, so a crawl never depends on the embedding model being
     # loadable/fast; ordinary crawling and Deep Search stay decoupled.
-    embedding = models.JSONField(null=True, blank=True)
+    embedding = VectorField(dimensions=EMBEDDING_DIMENSIONS, null=True, blank=True)
+    # Full-text index, maintained by PostgreSQL itself (a stored generated
+    # column), so no code path can leave it stale. Three parts:
+    #   - title and body under the `turkish` configuration (stemmed), the
+    #     title weighted above the body;
+    #   - the diacritic-folded text under `simple` (unstemmed), so a query
+    #     typed without Turkish characters, or as a word prefix, still has
+    #     something exact to match against.
+    search_vector = models.GeneratedField(
+        expression=(
+            SearchVector('title', config='turkish', weight='A')
+            + SearchVector('full_text', config='turkish', weight='B')
+            + SearchVector('normalized_text', config='simple', weight='D')
+        ),
+        output_field=SearchVectorField(),
+        db_persist=True,
+    )
     fetched_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         unique_together = ('source', 'external_id')
         ordering = ['-decision_date', '-fetched_at']
+        indexes = [
+            GinIndex(fields=['search_vector'], name='document_search_vector_gin'),
+            HnswIndex(
+                name='document_embedding_hnsw', fields=['embedding'],
+                m=16, ef_construction=64, opclasses=['vector_cosine_ops'],
+            ),
+            models.Index(fields=['esas_no'], name='document_esas_no_idx'),
+            models.Index(fields=['karar_no'], name='document_karar_no_idx'),
+        ]
 
     def save(self, *args, **kwargs):
         # Derived on every save, whoever the caller is. Search matches

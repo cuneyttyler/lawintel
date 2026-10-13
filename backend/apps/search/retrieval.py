@@ -17,7 +17,7 @@ from apps.documents.models import Document
 from apps.jurisdictions.models import Source
 
 from .adapters import ADAPTER_REGISTRY, LiveResult
-from .text import compute_content_hash, extract_keywords, keyword_score, normalize_turkish
+from .text import extract_keywords, keyword_score, normalize_turkish
 
 # Wall-clock budgets for the live leg (technical.md §7: "bounded timeout so a
 # slow/unavailable government site degrades gracefully — own-index results
@@ -170,9 +170,8 @@ def _ingest_live_result(source: Source, adapter, live_result: LiveResult) -> Doc
         esas_no=raw.esas_no,
         karar_no=raw.karar_no,
         norm_type=raw.norm_type,
+        finality=raw.finality,
         full_text=raw.full_text,
-        content_hash=compute_content_hash(raw.full_text),
-        normalized_text=normalize_turkish(f'{raw.title or live_result.title} {raw.full_text}'),
     )
 
 

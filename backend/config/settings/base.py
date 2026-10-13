@@ -29,6 +29,7 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
+    'django.contrib.postgres',
     'rest_framework',
     'rest_framework_simplejwt',
     'corsheaders',
@@ -100,6 +101,25 @@ CELERY_TIMEZONE = 'Europe/Istanbul'
 CELERY_TASK_ACKS_LATE = True
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+
+# Scheduled jobs (run by `celery -A config beat`).
+from celery.schedules import crontab  # noqa: E402
+
+CELERY_BEAT_SCHEDULE = {
+    # 03:00 Istanbul time, when the court sites are quietest.
+    'incremental-crawls': {
+        'task': 'apps.ingestion.tasks.start_incremental_crawls',
+        'schedule': crontab(hour=3, minute=0),
+    },
+    'embed-pending-documents': {
+        'task': 'apps.search.tasks.embed_pending_documents',
+        'schedule': 120.0,
+    },
+}
+
+# How far back the daily crawl re-reads sources that list by date. Courts
+# publish decisions with a delay, so this is deliberately more than a day.
+CRAWL_INCREMENTAL_LOOKBACK_DAYS = int(os.environ.get('CRAWL_INCREMENTAL_LOOKBACK_DAYS', '14'))
 
 AUTH_USER_MODEL = 'accounts.User'
 

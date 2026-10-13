@@ -22,10 +22,10 @@ any third-party wrapper. Endpoints found and verified 2026-07:
   real field name surfaces (e.g. by inspecting real browser devtools traffic,
   which this environment can't do).
 
-None of this has retry/backoff/circuit-breaker hardening yet (technical.md
-§6's ingestion-pipeline concerns) — each call has a short timeout and fails
-silently to an empty result, which is enough for on-demand query-time use but
-not for bulk crawling.
+On-demand calls (live_search, fetch_document) have a short timeout and fail
+quietly to an empty result. The crawler's listing calls (list_page) raise
+SourceUnavailable instead, and apps.ingestion.crawler does the retrying,
+backoff and pausing.
 """
 
 import abc
@@ -46,6 +46,9 @@ _USER_AGENT = (
     '(KHTML, like Gecko) Chrome/124.0 Safari/537.36'
 )
 _TIMEOUT = 8.0
+# Listing requests made by the crawler: no user is waiting, and a day's
+# listing at page size 100 is a bigger response than a live-search page.
+_CRAWL_TIMEOUT = 30.0
 
 # Politeness delay between paginated requests during bulk_crawl only —
 # on-demand live_search/fetch_document stay a single call each and don't
@@ -67,6 +70,8 @@ class RawDocument:
     esas_no: str = ''
     karar_no: str = ''
     norm_type: str = ''
+    # 'KESİNLEŞTİ' / 'KESİNLEŞMEDİ' where the source reports it (UYAP Emsal).
+    finality: str = ''
 
 
 @dataclass
@@ -77,25 +82,89 @@ class LiveResult:
     snippet: str
     provenance: str = 'live_only'
     metadata: dict = field(default_factory=dict)
+    # Set when the listing itself already carries the whole document (AYM),
+    # so the crawler has nothing further to fetch for this row.
+    document: 'RawDocument | None' = None
+
+
+class SourceUnavailable(Exception):
+    """A listing request failed (timeout, HTTP error, unparseable body).
+    Distinct from "the page is empty": the crawler retries this with
+    backoff, where an empty page just ends the unit."""
+
+
+@dataclass(frozen=True)
+class CrawlUnit:
+    """One independently-pageable slice of a source, chosen so a crawl can
+    stop after any page and pick up again:
+
+    - `keyword`: results for one search term (every keyword-capable source)
+    - `day`: every decision dated `value` (ISO date) — full coverage, no
+      keyword needed, for the sources with a detailed-search endpoint
+    - `norm_type`: every piece of legislation of one mevzuat.gov.tr type
+    - `all`: the source's whole listing (AYM)
+    """
+
+    kind: str
+    value: str = ''
+
+
+@dataclass
+class ListPage:
+    stubs: list[LiveResult]
+    has_more: bool
+
+
+def _has_more(rows: list, page: int, page_size: int, total) -> bool:
+    if not rows:
+        return False
+    if isinstance(total, int):
+        return (page + 1) * page_size < total
+    return len(rows) >= page_size
 
 
 class BaseSourceAdapter(abc.ABC):
     """One implementation per Source (e.g. YargitayAdapter, MevzuatAdapter)."""
 
     source_key: str
+    # Which CrawlUnit kinds list_page accepts.
+    crawl_unit_kinds: tuple[str, ...] = ()
+
+    def list_page(self, unit: CrawlUnit, page: int, page_size: int) -> ListPage:
+        """One page (0-based) of one unit's listing, as stubs to fetch.
+        Raises SourceUnavailable when the site could not be read."""
+        raise NotImplementedError
 
     def bulk_crawl(
         self, keyword: str | None = None, *, max_pages: int = 5, page_size: int = 20,
     ) -> Iterator[RawDocument]:
-        """Yield fully-fetched RawDocuments for one seed keyword's paginated
-        results (product.md §14.1). `keyword=None` means "no keyword needed"
-        — only AymAdapter supports that (its search endpoint accepts blank
-        criteria and paginates the full archive); the other three sites
-        reject a blank search term outright (verified directly, not assumed
-        — see product.md §14.1), so a keyword is required for them and
-        bulk-coverage is built by looping this per seed keyword, one adapter
-        call per keyword, from apps.ingestion.crawler."""
-        raise NotImplementedError
+        """Yield fully-fetched RawDocuments for one keyword's pages (or, for
+        a source that needs no keyword, its whole listing). A convenience
+        loop over list_page for scripts and tests; the real crawler
+        (apps.ingestion.crawler) drives list_page itself, one page per task,
+        so it can pause, resume and skip documents it already has."""
+        if keyword and 'keyword' in self.crawl_unit_kinds:
+            unit = CrawlUnit('keyword', keyword)
+        elif 'all' in self.crawl_unit_kinds:
+            unit = CrawlUnit('all')
+        else:
+            return
+        for page in range(max_pages):
+            try:
+                listing = self.list_page(unit, page, page_size)
+            except SourceUnavailable:
+                return
+            for stub in listing.stubs:
+                doc = stub.document or self.fetch_document(stub.external_id, metadata=stub.metadata)
+                if doc is not None:
+                    if not doc.title:
+                        doc.title = stub.title
+                    yield doc
+                if stub.document is None:
+                    time.sleep(_CRAWL_DELAY)
+            if not listing.has_more:
+                return
+            time.sleep(_CRAWL_DELAY)
 
     @abc.abstractmethod
     def fetch_document(self, external_id: str, **kwargs) -> RawDocument | None:
@@ -151,6 +220,27 @@ def _post_json(url: str, body: dict, *, extra_headers: dict | None = None) -> di
         return None
 
 
+def _post_json_strict(url: str, body: dict) -> dict:
+    """Like _post_json, but a failure raises SourceUnavailable instead of
+    looking like an empty answer — the crawler has to tell the two apart."""
+    headers = {'User-Agent': _USER_AGENT, 'Content-Type': 'application/json; charset=utf-8'}
+    try:
+        with httpx.Client(timeout=_CRAWL_TIMEOUT) as client:
+            resp = client.post(url, json=body, headers=headers)
+        resp.raise_for_status()
+        payload = resp.json()
+    except Exception as exc:
+        raise SourceUnavailable(f'{url}: {exc.__class__.__name__}: {exc}') from exc
+    if not isinstance(payload, dict):
+        raise SourceUnavailable(f'{url}: unexpected response shape')
+    return payload
+
+
+def _tr_date(iso_date: str) -> str:
+    """'2024-03-05' -> '05.03.2024', the format the court sites expect."""
+    return datetime.strptime(iso_date, '%Y-%m-%d').strftime('%d.%m.%Y')
+
+
 def _get(url: str, params: dict | None = None, *, extra_headers: dict | None = None) -> httpx.Response | None:
     headers = {'User-Agent': _USER_AGENT}
     if extra_headers:
@@ -169,6 +259,63 @@ def _get(url: str, params: dict | None = None, *, extra_headers: dict | None = N
 class YargitayAdapter(BaseSourceAdapter):
     source_key = 'tr-yargitay'
     BASE_URL = 'https://karararama.yargitay.gov.tr'
+    crawl_unit_kinds = ('keyword', 'day')
+    TITLE_PREFIX = 'Yargıtay'
+    CHAMBER_FIELD = 'daire'
+
+    def _stub(self, row: dict, extra: dict | None = None) -> LiveResult | None:
+        rid = row.get('id')
+        if rid is None:
+            return None
+        chamber = row.get(self.CHAMBER_FIELD, '')
+        metadata = {
+            'court_chamber': chamber,
+            'esas_no': row.get('esasNo', ''),
+            'karar_no': row.get('kararNo', ''),
+            'decision_date': _parse_tr_date(row.get('kararTarihi')),
+            'finality': row.get('durum', ''),
+        }
+        metadata.update(extra or {})
+        prefix = f'{self.TITLE_PREFIX} ' if self.TITLE_PREFIX else ''
+        return LiveResult(
+            external_id=str(rid), url=f'{self.BASE_URL}/getDokuman?id={rid}',
+            title=f"{prefix}{chamber} E.{row.get('esasNo', '')} K.{row.get('kararNo', '')}",
+            snippet='', metadata=metadata,
+        )
+
+    def _day_body(self, iso_date: str, page: int, page_size: int) -> dict:
+        day = _tr_date(iso_date)
+        return {
+            'arananKelime': '', 'esasYil': '', 'esasIlkSiraNo': '', 'esasSonSiraNo': '',
+            'kararYil': '', 'kararIlkSiraNo': '', 'kararSonSiraNo': '',
+            'baslangicTarihi': day, 'bitisTarihi': day,
+            'siralama': '3', 'siralamaDirection': 'desc',
+            'birimYrgKurulDaire': '', 'birimYrgHukukDaire': '', 'birimYrgCezaDaire': '',
+            'pageSize': page_size, 'pageNumber': page + 1,
+        }
+
+    def list_page(self, unit: CrawlUnit, page: int, page_size: int) -> ListPage:
+        # Two endpoints, verified 2026-10: /aramalist needs a search term;
+        # /aramadetaylist (the site's "detaylı arama") accepts a date range
+        # with no term at all, which is what makes a complete, keyword-free
+        # crawl possible — one day per unit keeps every listing small.
+        if unit.kind == 'keyword':
+            payload = _post_json_strict(
+                f'{self.BASE_URL}/aramalist',
+                {'data': {'arananKelime': unit.value, 'pageSize': page_size, 'pageNumber': page + 1}},
+            )
+            extra = {'search_query': unit.value}
+        elif unit.kind == 'day':
+            payload = _post_json_strict(
+                f'{self.BASE_URL}/aramadetaylist', {'data': self._day_body(unit.value, page, page_size)},
+            )
+            extra = {}
+        else:
+            raise ValueError(f'{self.source_key} cannot list unit kind {unit.kind!r}')
+        data = payload.get('data') or {}
+        rows = data.get('data') or []
+        stubs = [stub for stub in (self._stub(row, extra) for row in rows) if stub is not None]
+        return ListPage(stubs, _has_more(rows, page, page_size, data.get('recordsTotal')))
 
     def live_search(self, query: str, filters: dict, *, limit: int = 5) -> list[LiveResult]:
         payload = _post_json(
@@ -178,24 +325,7 @@ class YargitayAdapter(BaseSourceAdapter):
         if not payload:
             return []
         rows = ((payload.get('data') or {}).get('data')) or []
-        results = []
-        for row in rows:
-            rid = row.get('id')
-            if rid is None:
-                continue
-            results.append(LiveResult(
-                external_id=str(rid),
-                url=f'{self.BASE_URL}/getDokuman?id={rid}',
-                title=f"Yargıtay {row.get('daire', '')} E.{row.get('esasNo', '')} K.{row.get('kararNo', '')}",
-                snippet='',
-                metadata={
-                    'court_chamber': row.get('daire', ''),
-                    'esas_no': row.get('esasNo', ''),
-                    'karar_no': row.get('kararNo', ''),
-                    'decision_date': _parse_tr_date(row.get('kararTarihi')),
-                },
-            ))
-        return results
+        return [stub for stub in (self._stub(row) for row in rows) if stub is not None]
 
     def fetch_document(self, external_id: str, **kwargs) -> RawDocument | None:
         resp = _get(f'{self.BASE_URL}/getDokuman', params={'id': external_id})
@@ -209,42 +339,40 @@ class YargitayAdapter(BaseSourceAdapter):
         if not text:
             return None
         meta = kwargs.get('metadata', {})
+        prefix = f'{self.TITLE_PREFIX} ' if self.TITLE_PREFIX else ''
         return RawDocument(
             external_id=external_id, url=f'{self.BASE_URL}/getDokuman?id={external_id}',
-            title=f"Yargıtay {meta.get('court_chamber', '')} E.{meta.get('esas_no', '')} K.{meta.get('karar_no', '')}",
+            title=f"{prefix}{meta.get('court_chamber', '')} E.{meta.get('esas_no', '')} K.{meta.get('karar_no', '')}",
             full_text=text, doc_type='decision',
             court_chamber=meta.get('court_chamber', ''), esas_no=meta.get('esas_no', ''),
             karar_no=meta.get('karar_no', ''), decision_date=meta.get('decision_date'),
+            finality=meta.get('finality', ''),
         )
 
-    def bulk_crawl(self, keyword=None, *, max_pages=5, page_size=20):
-        if not keyword:
-            return
-        for page in range(1, max_pages + 1):
-            payload = _post_json(
-                f'{self.BASE_URL}/aramalist',
-                {'data': {'arananKelime': keyword, 'pageSize': page_size, 'pageNumber': page}},
-            )
-            if not payload:
-                return
-            rows = ((payload.get('data') or {}).get('data')) or []
-            if not rows:
-                return
-            for row in rows:
-                rid = row.get('id')
-                if rid is None:
-                    continue
-                meta = {
-                    'court_chamber': row.get('daire', ''),
-                    'esas_no': row.get('esasNo', ''),
-                    'karar_no': row.get('kararNo', ''),
-                    'decision_date': _parse_tr_date(row.get('kararTarihi')),
-                }
-                doc = self.fetch_document(str(rid), metadata=meta)
-                if doc is not None:
-                    yield doc
-                time.sleep(_CRAWL_DELAY)
-            time.sleep(_CRAWL_DELAY)
+# --- UYAP Emsal (bölge adliye ve ilk derece mahkemeleri) --------------------
+
+class EmsalAdapter(YargitayAdapter):
+    """emsal.uyap.gov.tr: decisions of the regional courts of appeal (BAM)
+    and first-instance courts that UYAP publishes as precedent. Same
+    backend framework and the same two endpoints as karararama.yargitay
+    .gov.tr (verified 2026-10), so only what differs is overridden: the
+    court name already arrives complete in `daire` ("Antalya Bölge Adliye
+    Mahkemesi 5. Hukuk Dairesi"), and each row carries a finality status
+    (`durum`: KESİNLEŞTİ / KESİNLEŞMEDİ) that Yargıtay rows do not have."""
+
+    source_key = 'tr-emsal'
+    BASE_URL = 'https://emsal.uyap.gov.tr'
+    TITLE_PREFIX = ''
+
+    def _day_body(self, iso_date: str, page: int, page_size: int) -> dict:
+        day = _tr_date(iso_date)
+        return {
+            'arananKelime': '', 'esasYil': '', 'esasIlkSiraNo': '', 'esasSonSiraNo': '',
+            'kararYil': '', 'kararIlkSiraNo': '', 'kararSonSiraNo': '',
+            'baslangicTarihi': day, 'bitisTarihi': day,
+            'siralama': '1', 'siralamaDirection': 'desc',
+            'pageSize': page_size, 'pageNumber': page + 1,
+        }
 
 
 # --- Danıştay ---------------------------------------------------------------
@@ -252,6 +380,36 @@ class YargitayAdapter(BaseSourceAdapter):
 class DanistayAdapter(BaseSourceAdapter):
     source_key = 'tr-danistay'
     BASE_URL = 'https://karararama.danistay.gov.tr'
+    crawl_unit_kinds = ('keyword', 'day')
+    TITLE_PREFIX = 'Danıştay'
+    CHAMBER_FIELD = 'daireKurul'
+
+    def list_page(self, unit: CrawlUnit, page: int, page_size: int) -> ListPage:
+        if unit.kind == 'keyword':
+            payload = _post_json_strict(
+                f'{self.BASE_URL}/aramalist',
+                {'data': {'andKelimeler': [f'"{unit.value}"'], 'orKelimeler': [],
+                          'pageSize': page_size, 'pageNumber': page + 1}},
+            )
+            extra = {'search_query': unit.value}
+        elif unit.kind == 'day':
+            day = _tr_date(unit.value)
+            payload = _post_json_strict(f'{self.BASE_URL}/aramadetaylist', {'data': {
+                'andKelimeler': [], 'orKelimeler': [], 'notAndKelimeler': [], 'notOrKelimeler': [],
+                'daire': '', 'esasYil': '', 'esasIlkSiraNo': '', 'esasSonSiraNo': '',
+                'kararYil': '', 'kararIlkSiraNo': '', 'kararSonSiraNo': '',
+                'baslangicTarihi': day, 'bitisTarihi': day,
+                'mevzuatNumarasi': '', 'mevzuatAdi': '', 'madde': '',
+                'siralama': '1', 'siralamaDirection': 'desc',
+                'pageSize': page_size, 'pageNumber': page + 1,
+            }})
+            extra = {}
+        else:
+            raise ValueError(f'{self.source_key} cannot list unit kind {unit.kind!r}')
+        data = payload.get('data') or {}
+        rows = data.get('data') or []
+        stubs = [stub for stub in (YargitayAdapter._stub(self, row, extra) for row in rows) if stub is not None]
+        return ListPage(stubs, _has_more(rows, page, page_size, data.get('recordsTotal')))
 
     def live_search(self, query: str, filters: dict, *, limit: int = 5) -> list[LiveResult]:
         # OR across extracted keywords, not one exact phrase of the whole
@@ -318,43 +476,51 @@ class DanistayAdapter(BaseSourceAdapter):
             karar_no=meta.get('karar_no', ''), decision_date=meta.get('decision_date'),
         )
 
-    def bulk_crawl(self, keyword=None, *, max_pages=5, page_size=20):
-        if not keyword:
-            return
-        for page in range(1, max_pages + 1):
-            payload = _post_json(
-                f'{self.BASE_URL}/aramalist',
-                {'data': {'andKelimeler': [f'"{keyword}"'], 'orKelimeler': [],
-                          'pageSize': page_size, 'pageNumber': page}},
-            )
-            if not payload:
-                return
-            rows = ((payload.get('data') or {}).get('data')) or []
-            if not rows:
-                return
-            for row in rows:
-                rid = row.get('id')
-                if rid is None:
-                    continue
-                meta = {
-                    'court_chamber': row.get('daireKurul', ''),
-                    'esas_no': row.get('esasNo', ''),
-                    'karar_no': row.get('kararNo', ''),
-                    'decision_date': _parse_tr_date(row.get('kararTarihi')),
-                    'search_query': keyword,
-                }
-                doc = self.fetch_document(str(rid), metadata=meta)
-                if doc is not None:
-                    yield doc
-                time.sleep(_CRAWL_DELAY)
-            time.sleep(_CRAWL_DELAY)
-
 
 # --- mevzuat.gov.tr ---------------------------------------------------------
 
 class MevzuatAdapter(BaseSourceAdapter):
     source_key = 'tr-mevzuat'
     BASE_URL = 'https://www.mevzuat.gov.tr'
+    crawl_unit_kinds = ('keyword', 'norm_type')
+    # mevzuat.gov.tr's own type codes, each of which lists in full with no
+    # search phrase (verified 2026-10; every other code up to 25 returns
+    # the unfiltered 19k-row listing, and 23 is an index, not legislation):
+    # 1 Kanunlar, 2 Tüzükler, 3 Yönetmelik, 4 KHK, 5 Mülga Kanun, 7 Kurum
+    # ve Kuruluş Yönetmelikleri, 8 Üniversite Yönetmelikleri, 9 Tebliğler,
+    # 10 Yönetmelik, 19 Cumhurbaşkanı Kararnameleri, 20 Cumhurbaşkanı
+    # Kararları, 21 Cumhurbaşkanlığı Yönetmelikleri, 22 Genelgeler.
+    NORM_TYPE_CODES = (1, 2, 3, 4, 5, 7, 8, 9, 10, 19, 20, 21, 22)
+
+    def list_page(self, unit: CrawlUnit, page: int, page_size: int) -> ListPage:
+        if unit.kind == 'keyword':
+            parameters = {
+                'AranacakIfade': base64.b64encode(unit.value.encode('utf-8')).decode('ascii'),
+                'AranacakYer': 'Icerik', 'TamCumle': False, 'MevzuatTur': 0, 'GenelArama': True,
+            }
+        elif unit.kind == 'norm_type':
+            parameters = {'MevzuatTur': int(unit.value)}
+        else:
+            raise ValueError(f'{self.source_key} cannot list unit kind {unit.kind!r}')
+        payload = _post_json_strict(
+            f'{self.BASE_URL}/anasayfa/MevzuatDatatable',
+            {'draw': 1, 'start': page * page_size, 'length': page_size, 'parameters': parameters},
+        )
+        rows = payload.get('data') or []
+        stubs = []
+        for row in rows:
+            tur, tertip, no = row.get('mevzuatTur'), row.get('mevzuatTertip'), row.get('mevzuatNo')
+            if no is None:
+                continue
+            stubs.append(LiveResult(
+                external_id=f'{tur}.{tertip}.{no}', url=f"{self.BASE_URL}/{row.get('url') or ''}",
+                title=row.get('mevAdi', ''), snippet='',
+                metadata={
+                    'mevzuat_tur': tur, 'mevzuat_tertip': tertip, 'mevzuat_no': no,
+                    'norm_type': row.get('mevzuatTurEnumString', ''),
+                },
+            ))
+        return ListPage(stubs, _has_more(rows, page, page_size, payload.get('recordsTotal')))
 
     def live_search(self, query: str, filters: dict, *, limit: int = 5) -> list[LiveResult]:
         b64_query = base64.b64encode(query.encode('utf-8')).decode('ascii')
@@ -415,43 +581,6 @@ class MevzuatAdapter(BaseSourceAdapter):
             title='', full_text=text, doc_type='legislation', norm_type=meta.get('norm_type', ''),
         )
 
-    def bulk_crawl(self, keyword=None, *, max_pages=5, page_size=20):
-        if not keyword:
-            return
-        b64_query = base64.b64encode(keyword.encode('utf-8')).decode('ascii')
-        for page in range(max_pages):
-            start = page * page_size
-            payload = _post_json(
-                f'{self.BASE_URL}/anasayfa/MevzuatDatatable',
-                {
-                    'draw': 1, 'start': start, 'length': page_size,
-                    'parameters': {
-                        'AranacakIfade': b64_query, 'AranacakYer': 'Icerik',
-                        'TamCumle': False, 'MevzuatTur': 0, 'GenelArama': True,
-                    },
-                },
-            )
-            if not payload:
-                return
-            rows = payload.get('data') or []
-            if not rows:
-                return
-            for row in rows:
-                tur, tertip, no = row.get('mevzuatTur'), row.get('mevzuatTertip'), row.get('mevzuatNo')
-                if no is None:
-                    continue
-                meta = {
-                    'mevzuat_tur': tur, 'mevzuat_tertip': tertip, 'mevzuat_no': no,
-                    'norm_type': row.get('mevzuatTurEnumString', ''),
-                }
-                doc = self.fetch_document(f'{tur}.{tertip}.{no}', metadata=meta)
-                if doc is not None:
-                    if not doc.title:
-                        doc.title = row.get('mevAdi', '')
-                    yield doc
-                time.sleep(_CRAWL_DELAY)
-            time.sleep(_CRAWL_DELAY)
-
 
 # --- AYM (Anayasa Mahkemesi) ------------------------------------------------
 
@@ -464,6 +593,37 @@ class AymAdapter(BaseSourceAdapter):
     source_key = 'tr-aym'
     BASE_URL = 'https://kararlarbilgibankasi.anayasa.gov.tr/api'
     SEARCH_WINDOW = 150
+    crawl_unit_kinds = ('all',)
+
+    def list_page(self, unit: CrawlUnit, page: int, page_size: int) -> ListPage:
+        # Unlike the other sites, AYM's search endpoint accepts blank
+        # criteria and paginates the real full archive (verified directly:
+        # a blank-criteria call returned "total": 24948). The listing row
+        # already carries the only text we can get (the summary), so each
+        # stub arrives with its document attached and nothing more to fetch.
+        if unit.kind != 'all':
+            raise ValueError(f'{self.source_key} cannot list unit kind {unit.kind!r}')
+        payload = _post_json_strict(f'{self.BASE_URL}/core/public/search', {'page': page, 'size': page_size})
+        rows = payload.get('data') or []
+        stubs = []
+        for row in rows:
+            rid = row.get('id')
+            summary = row.get('kararKonusu') or ''
+            if rid is None or not summary:
+                continue
+            url = (f'https://kararlarbilgibankasi.anayasa.gov.tr/BB/{rid}'
+                   if row.get('kararTipi') == 'BireyselBasvuru' else '')
+            title = (f"AYM {row.get('kararVerenBirimLabel', '')} — {row.get('basvuruAdi', '')} "
+                     f"(B.No: {row.get('basvuruNo', '')})")
+            stubs.append(LiveResult(
+                external_id=str(rid), url=url, title=title, snippet=summary[:300],
+                document=RawDocument(
+                    external_id=str(rid), url=url, title=title, full_text=summary, doc_type='decision',
+                    court_chamber=row.get('kararVerenBirimLabel', ''), esas_no=row.get('basvuruNo', ''),
+                    decision_date=_parse_iso_date(row.get('kararTarihi')),
+                ),
+            ))
+        return ListPage(stubs, _has_more(rows, page, page_size, payload.get('total')))
 
     def live_search(self, query: str, filters: dict, *, limit: int = 5) -> list[LiveResult]:
         keywords = extract_keywords(query)
@@ -516,36 +676,6 @@ class AymAdapter(BaseSourceAdapter):
             decision_date=meta.get('decision_date'),
         )
 
-    def bulk_crawl(self, keyword=None, *, max_pages=250, page_size=100):
-        # Unlike the other three sites, AYM's search endpoint accepts blank
-        # criteria and paginates the real full archive (verified directly:
-        # a blank-criteria call returned "total": 24948) — `keyword` is
-        # ignored, a full-archive backfill needs no seed keywords at all.
-        for page in range(max_pages):
-            payload = _post_json(f'{self.BASE_URL}/core/public/search', {'page': page, 'size': page_size})
-            if not payload:
-                return
-            rows = payload.get('data') or []
-            if not rows:
-                return
-            for row in rows:
-                rid = row.get('id')
-                summary = row.get('kararKonusu') or ''
-                if rid is None or not summary:
-                    continue
-                yield RawDocument(
-                    external_id=str(rid),
-                    url=f"https://kararlarbilgibankasi.anayasa.gov.tr/BB/{rid}" if row.get('kararTipi') == 'BireyselBasvuru' else '',
-                    title=f"AYM {row.get('kararVerenBirimLabel', '')} — {row.get('basvuruAdi', '')} (B.No: {row.get('basvuruNo', '')})",
-                    full_text=summary, doc_type='decision',
-                    court_chamber=row.get('kararVerenBirimLabel', ''), esas_no=row.get('basvuruNo', ''),
-                    decision_date=_parse_iso_date(row.get('kararTarihi')),
-                )
-            time.sleep(_CRAWL_DELAY)
-            total = payload.get('total')
-            if total is not None and (page + 1) * page_size >= total:
-                return
-
 
 def _parse_iso_date(s: str | None) -> date | None:
     if not s:
@@ -558,6 +688,7 @@ def _parse_iso_date(s: str | None) -> date | None:
 
 ADAPTER_REGISTRY: dict[str, type[BaseSourceAdapter]] = {
     'tr-yargitay': YargitayAdapter,
+    'tr-emsal': EmsalAdapter,
     'tr-danistay': DanistayAdapter,
     'tr-mevzuat': MevzuatAdapter,
     'tr-aym': AymAdapter,

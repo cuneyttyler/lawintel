@@ -1,24 +1,59 @@
 import client from './client'
 
+export type CrawlMode = 'full' | 'seed_keywords' | 'date_range'
+export type CrawlStatus = 'pending' | 'running' | 'paused' | 'done' | 'cancelled' | 'error'
+
 export interface CrawlJob {
   id: string
   source: number
   source_key: string
   source_name: string
-  mode: 'full' | 'seed_keywords'
+  mode: CrawlMode
   seed_keywords: string[]
   max_pages: number
   page_size: number
-  status: 'pending' | 'running' | 'done' | 'error'
+  date_from: string | null
+  date_to: string | null
+  stop_at_known: boolean
+  refresh_existing: boolean
+  status: CrawlStatus
   started_at: string | null
   finished_at: string | null
+  progress: { units_done: number; units_total: number } | null
   queries_processed: number
   documents_created: number
   documents_updated: number
+  documents_skipped: number
+  documents_failed: number
+  consecutive_failures: number
   current_status_note: string
   error_log: string
   created_at: string
   requested_by_email: string
+}
+
+export interface SourceCoverage {
+  id: number
+  key: string
+  name: string
+  source_type: string
+  crawl_modes: CrawlMode[]
+  documents: number
+  without_embedding: number
+  earliest_decision: string | null
+  latest_decision: string | null
+  chambers: number
+  last_document_added: string | null
+  last_synced_at: string | null
+  last_completed_crawl: string | null
+  active_job: string | null
+  failed_jobs: number
+}
+
+export interface Coverage {
+  total_documents: number
+  total_without_embedding: number
+  sources: SourceCoverage[]
 }
 
 export async function listCrawlJobs() {
@@ -32,12 +67,26 @@ export async function getDefaultKeywords() {
   return res.data.keywords
 }
 
+export async function getCoverage() {
+  const res = await client.get<Coverage>('/ingestion/coverage/')
+  return res.data
+}
+
 export async function startCrawlJob(params: {
   source: number
+  mode: CrawlMode
   seed_keywords?: string[]
-  max_pages: number
+  max_pages?: number
   page_size: number
+  date_from?: string
+  date_to?: string
+  refresh_existing?: boolean
 }) {
   const res = await client.post<CrawlJob>('/ingestion/crawl-jobs/', params)
+  return res.data
+}
+
+export async function controlCrawlJob(id: string, action: 'pause' | 'resume' | 'cancel') {
+  const res = await client.post<CrawlJob>(`/ingestion/crawl-jobs/${id}/${action}/`)
   return res.data
 }

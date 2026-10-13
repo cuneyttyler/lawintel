@@ -124,13 +124,41 @@ backend/
     billing/          # 🚧 plans, subscriptions, usage metering — not started
 ```
 
-## 6. Ingestion pipeline — 🚧 bulk crawl not implemented; live-search self-healing is ✅
+## 6. Ingestion pipeline — ✅ built (rewritten 2026-10, development-plan-v2.md Phase 2)
 
-There is no scheduled/bulk crawler (Celery isn't in the stack yet — no background job runner at all). What's actually running:
+Sections 3 and 4 above predate this rewrite; where they disagree with this section, this section is current.
 
-- **On-demand only:** `apps/search/retrieval.retrieve()` (§7) is the single path data enters the system through. A query hits the own-index first; if that's thin, all four adapters are queried live, concurrently, and any hit is persisted into `Document` right there in the request/response cycle.
-- **This is real self-healing, not a queue:** the second time anyone searches for something close to a prior query, it's already in the own-index and fast. There's no separate "ingestion job" — search traffic *is* the ingestion mechanism for now.
-- **What's missing for a real bulk backfill** (building "all of Yargıtay," not "whatever's been searched for"): a scheduler (Celery Beat or similar), `bulk_crawl()` implementations per adapter with resumable pagination, and rate-limit/circuit-breaker hardening beyond the per-call timeout the live path already has. Worth doing before claiming meaningful corpus coverage rather than "whatever users happened to search for."
+### What the sites allow (verified against the live sites, 2026-10-13)
+
+| Source | Keyword search | Listing with no keyword | Notes |
+|---|---|---|---|
+| Yargıtay | `POST /aramalist` | `POST /aramadetaylist` with `baslangicTarihi`/`bitisTarihi` and an empty `arananKelime` | One working day listed about 1,860 decisions. Page size 100 is accepted. |
+| Danıştay | `POST /aramalist` | `POST /aramadetaylist`, same idea, empty `andKelimeler`/`orKelimeler` | Five days listed about 1,060 decisions. |
+| UYAP Emsal (`emsal.uyap.gov.tr`) | `POST /aramalist` | `POST /aramadetaylist` | Regional courts of appeal (BAM) and first-instance decisions. Same framework as Yargıtay; `getDokuman` returns the same JSON shape. Each row has `durum` (KESİNLEŞTİ / KESİNLEŞMEDİ). |
+| mevzuat.gov.tr | `POST /anasayfa/MevzuatDatatable` with a base64 phrase | Same endpoint with only `{"MevzuatTur": n}` | Type codes 1, 2, 3, 4, 5, 7, 8, 9, 10, 19, 20, 21, 22 each list in full (about 46,000 items in total). Other codes return the unfiltered listing. |
+| Anayasa Mahkemesi | not identified | `POST /api/core/public/search` with only `page`/`size` | About 25,300 decisions. Not in date order. |
+
+The consequence: **Yargıtay, Danıştay and the regional courts can be crawled completely, by date, without keywords.** The earlier belief that they reject keyword-free queries was true only of `/aramalist`.
+
+**Still open:** full text for Anayasa Mahkemesi decisions. Three guessed endpoints returned errors; only the summary field is stored. Finding the real one needs a browser network capture.
+
+### How a crawl runs
+
+- An adapter exposes `list_page(unit, page, page_size)`. A *unit* is one independently pageable slice: one keyword, one calendar day, one legislation type, or a source's whole listing (`CrawlUnit` in `apps/search/adapters.py`).
+- A `CrawlJob` is an ordered list of units derived from its parameters: a date range becomes one unit per day, newest first. Its `cursor` is an index into that list plus a page number.
+- `apps.ingestion.crawler.run_step` processes exactly one listing page: lists it, skips documents already stored (no fetch), fetches and stores the rest, advances the cursor. `apps.ingestion.tasks.crawl_step` is one Celery task per step, each queuing the next.
+- Because nothing is held in memory between pages, a crawl survives a worker restart, can be paused and resumed, and re-running a page is harmless.
+- A listing failure raises `SourceUnavailable`; the step is retried after 60, 120, 240, 480 seconds, and the fifth failure in a row pauses the job.
+- One unfinished job per source is allowed. That, plus a one-second pause between pages and 0.4 seconds between document fetches (both overridable per source in `Source.config`), is the rate limit.
+- Celery Beat starts `start_incremental_crawls` at 03:00 every day: date-listable sources re-read the last 14 days, the others re-read their listing and fetch only what is new.
+
+### Embeddings
+
+The crawler does not embed. `apps.search.tasks.embed_pending_documents` runs every two minutes, embeds documents that lack a vector in batches, and holds a PostgreSQL advisory lock so two runs never overlap. `Document.embedding` is a `pgvector` column (384 dimensions) with an HNSW index.
+
+### Full-text index
+
+`Document.search_vector` is a stored generated column: title and body under PostgreSQL's `turkish` configuration, plus the diacritic-folded text under `simple`, with a GIN index. `Document.save()` derives the folded text and the duplicate hash on every save. Search does not use this column yet; Phase 3 moves it over.
 
 ## 7. Hybrid search & RAG retrieval — ✅ implemented (`apps/search/retrieval.py`)
 

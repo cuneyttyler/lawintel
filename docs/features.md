@@ -47,11 +47,13 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 - **Result card**: type badge, source, chamber, date, E./K. numbers, and a snippet centred on the query. Clicking opens the detail page.
 - **Empty state** message.
 - **Result cap**: 20 results, with no pagination in the UI.
+- **Source freshness line** under the filters: when each court source was last updated, or "henüz güncellenmedi".
 
 ## 4. Mevzuat Arama (`/mevzuat`)
 
 - Same search, progress box, notices and sort toggle as Karar Arama, restricted to legislation.
 - Norm-type filter (Kanunlar, Yönetmelikler, …) populated from indexed data.
+- Source freshness line, as on Karar Arama.
 
 ## 5. Document detail (`/karar/:id`)
 
@@ -127,11 +129,18 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 
 ### Crawler tab (`/admin/crawler`)
 
-- Source picker.
-- Keyword textarea, hidden for AYM (which crawls the full archive). Leaving it blank uses the default keyword list.
-- Max pages (1–300) and page size (1–100).
-- Start crawl.
-- Job history with status, progress note, counts, requester and error log, refreshing every 4 seconds while a job is running.
+- **Coverage table**: per source, the number of documents, the range of decision dates, the number of chambers, the last completed crawl and the count of failed jobs, with a "taranıyor" marker while a crawl is unfinished. A summary line gives the total and how many documents are waiting for an embedding.
+- **Source picker**: only sources that have a crawler. Five exist: Yargıtay, Danıştay, Bölge Adliye ve İlk Derece Mahkemeleri (UYAP Emsal), Anayasa Mahkemesi and Mevzuat Bilgi Sistemi.
+- **Crawl type**, limited to what the chosen source supports:
+  - date range (Yargıtay, Danıştay, UYAP Emsal): every decision dated in the range, one day at a time, newest first;
+  - full list (Anayasa Mahkemesi, mevzuat.gov.tr);
+  - keyword crawl (all except Anayasa Mahkemesi): keyword textarea and a per-keyword page cap of 1–300; blank uses the default list.
+- Page size (1–100) and an option to re-download documents already in the index. Without it, stored documents are skipped.
+- **One unfinished crawl per source.** While one is pending, running or paused, the start button is disabled for that source.
+- **Validation messages**: missing or reversed dates, and an end date in the future.
+- **Job history**: status, units done out of total, progress note, counts (new, already present, updated, failed), who started it or "otomatik", and the error log. Refreshes every 4 seconds while a job is pending or running.
+- **Pause, resume and cancel** on each unfinished job. Cancel asks for confirmation. A resumed crawl continues from the page it stopped at.
+- **Automatic behaviour**: a crawl pauses itself after five listing failures in a row, and every source is re-crawled nightly at 03:00 when the scheduler is running.
 
 ### LLM Ayarları tab (`/admin/llm`)
 
@@ -145,7 +154,7 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 ### Django admin (`:5001/admin/`)
 
 - CRUD for users, organizations, countries, sources, documents, citation links, matters, folders, library items, deadline rules, deadlines, petition templates, fee calculations, chat sessions, UYAP devices and case files.
-- A second crawler start form on the CrawlJob list.
+- A second crawler start form on the CrawlJob list. It starts each source's default crawl only; date ranges and pause/resume/cancel are in the app's own admin panel.
 
 ## 13. UYAP browser extension
 
@@ -172,6 +181,8 @@ Source: [extension/](../extension/)
 - **Reference and health endpoints**: `GET /health/`, `/jurisdictions/countries/`, `/jurisdictions/sources/`, `/uyap/case-files/`.
 - **Data isolation**: matters, links, folders, library items, deadlines, chat sessions, devices and case files are all filtered to the owner. A write that refers to another user's object (a chat scoped to their matter, a deadline on their matter, an item in their folder) is rejected with 400. Covered by `backend/tests/test_isolation.py`.
 - **Search switches**: `LIVE_SEARCH_ENABLED=false` and `EMBEDDINGS_ENABLED=false` in the environment turn off live government-site search and the embedding rerank; search and chat then use the local index in keyword order.
+- **Coverage**: `GET /ingestion/coverage/` (staff only), the data behind the coverage table.
+- **Crawl control**: `POST /ingestion/crawl-jobs/<id>/pause/`, `/resume/`, `/cancel/` (staff only; 409 when the job is not in a state the action applies to).
 - **Management commands**: `seed_sample_data`, `seed_practice_data`, `seed_demo_uyap_data --email`, `backfill_normalized_text`.
 
 ## Known gaps

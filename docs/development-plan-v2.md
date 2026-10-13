@@ -106,40 +106,51 @@ Added along the way: `LIVE_SEARCH_ENABLED` and `EMBEDDINGS_ENABLED` switches, ne
 
 **Goal:** a million-document corpus that keeps itself current. Start this as early as possible, because the backfill runs for weeks.
 
+**Status:** the pipeline is built and tested (355 backend tests, 7 browser tests, plus a real crawl run through a real worker). **The backfill itself has not been started**: it sends hundreds of thousands of requests to government sites over weeks, so it waits for a go-ahead and for the legal opinion on crawling listed in `product-v2.md` §10.
+
 Schema and storage:
 
-- [ ] Add a `search_vector` column and GIN index to `Document`, populated on save.
-- [ ] Replace the JSON `embedding` with a `pgvector` column and HNSW index. Migrate existing values.
-- [ ] Add resume state to `CrawlJob`: current keyword index, current page, task id, a `paused` status.
-- [ ] Add a `SearchMiss` model recording queries that returned nothing locally.
-- [ ] Update `Source.last_synced_at` at the end of every successful crawl.
+- [x] `search_vector` generated column and GIN index on `Document`.
+- [x] `embedding` moved from JSON to a `pgvector` column with an HNSW index; existing values carried over.
+- [x] Resume state on `CrawlJob`: a cursor (unit and page), `paused` and `cancelled` statuses, failure counters.
+- [x] `SearchMiss` model. Recording misses and feeding them to the crawler is done with the search rewrite in Phase 3.
+- [x] `Source.last_synced_at` set when a crawl completes.
+- [x] The five canonical sources created by a migration, so a fresh database has something to crawl into.
 
 Crawler:
 
-- [ ] Convert [crawler.py](../backend/apps/ingestion/crawler.py) to Celery tasks, one unit of work per keyword-and-page so a job can stop and resume.
-- [ ] Add per-source rate limiting, retry with backoff, and a circuit breaker that pauses a source after repeated failures.
-- [ ] Move embedding out of the crawl loop into its own batched task, so a slow model never stalls crawling.
-- [ ] Add pause, resume and cancel to the API ([ingestion/views.py](../backend/apps/ingestion/views.py)) and the admin crawler tab.
-- [ ] Add a daily incremental crawl per source through Celery Beat.
+- [x] Rewritten as Celery tasks, one listing page per task ([crawler.py](../backend/apps/ingestion/crawler.py), [tasks.py](../backend/apps/ingestion/tasks.py)).
+- [x] Rate limiting (one unfinished job per source, delays between pages and fetches), retry with backoff, and a pause after five failures in a row.
+- [x] Embedding moved out of the crawl into its own batched, scheduled task ([search/tasks.py](../backend/apps/search/tasks.py)).
+- [x] Pause, resume and cancel in the API and the admin crawler tab.
+- [x] Daily incremental crawl per source through Celery Beat.
+- [x] Documents already stored are skipped without being fetched.
 
 Coverage:
 
-- [ ] Investigate whether Yargıtay and Danıştay can be enumerated by chamber and year or by esas-number range. Record the finding in `technical.md`. This decides whether full coverage is possible.
-- [ ] Investigate a crawlable source for regional appeal court (BAM/BİM) decisions, and add an adapter if one exists.
-- [ ] Build the seed-keyword list from statute article headings, chamber names and legal topic lists. Feed `SearchMiss` terms into it.
-- [ ] Add PDF text extraction to the AYM adapter ([adapters.py](../backend/apps/search/adapters.py)) so full opinions are stored.
-- [ ] Add near-duplicate grouping by embedding similarity, alongside the existing content hash.
-- [ ] Extract citations between decisions and to statute articles at ingestion, and populate `CitationLink`. Later features (cited-article filter, citation counts) depend on it.
+- [x] **Enumeration investigated: it works.** Yargıtay, Danıştay and UYAP Emsal all list by date range with no keyword through `/aramadetaylist`. Details in `technical.md` §6. The crawler's main mode is now a date range, one day per unit.
+- [x] **Regional appeal courts: a source exists.** UYAP Emsal (`tr-emsal`) is added with its own adapter and stores each decision's finality status.
+- [x] mevzuat.gov.tr lists each legislation type in full with no search phrase; a full crawl walks the thirteen types.
+- [ ] Anayasa Mahkemesi full text. Three guessed endpoints failed; needs a browser network capture.
+- [ ] Bölge İdare Mahkemeleri: no source found yet.
+- [ ] Feed `SearchMiss` terms into keyword crawls (Phase 3).
+
+Moved to later phases, deliberately:
+
+- **Near-duplicate grouping by embedding similarity** moves to Phase 3. Collapsed results cannot be expanded in the UI, so a wrong similarity threshold would hide distinct decisions; it needs tuning against a real corpus alongside the search rewrite.
+- **Citation extraction into `CitationLink`** moves to after launch, with the features that need it (cited-article filter, citation counts).
 
 Visibility:
 
-- [ ] Coverage dashboard in the admin panel: counts per source and chamber, date range, last successful crawl, failures, embedding backlog.
-- [ ] A coverage endpoint for the user-facing "last updated" line.
+- [x] Coverage table in the admin panel and `GET /ingestion/coverage/`.
+- [x] Source freshness line on both search pages.
 
 Run:
 
-- [ ] Measure crawl and embedding throughput on the first 50,000 documents and size the workers from the result. Decide whether the backfill needs a GPU.
-- [ ] Run the AYM full backfill, the mevzuat.gov.tr backfill, then the Yargıtay and Danıştay backfill.
+- [ ] Measure crawl and embedding throughput on the first 50,000 documents and size the workers from the result. Decide whether the backfill needs a GPU. The only numbers so far: two real listing pages of five documents took about six seconds each, and embedding 16 documents took 145 seconds including loading the model.
+- [ ] Run the AYM and mevzuat.gov.tr full crawls, then the Yargıtay, Danıştay and Emsal date-range backfills.
+
+Rough size of the backfill, from the one-day counts above: Yargıtay publishes on the order of 400,000 decisions a year. At the current polite rate of about two documents a second, one worker stores roughly 170,000 documents a day, so a million documents is about a week per source, and several sources can run side by side.
 
 **Finished when:** the coverage targets in `product-v2.md` §2 are met, and incremental crawls have run unattended for two weeks.
 

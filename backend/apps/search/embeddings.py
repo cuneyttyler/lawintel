@@ -45,6 +45,17 @@ def embed_query(text: str) -> list[float]:
     return model.encode(f'query: {text}', normalize_embeddings=True).tolist()
 
 
+def embed_passages(texts: list[str]) -> list[list[float]]:
+    """Batch form of embed_passage, run in the calling process. For Celery
+    workers only (apps.search.tasks): a worker is already a separate
+    process from the web server, so the isolation embed_batch_isolated
+    exists to provide comes for free, and one batched encode is far faster
+    than one call per document."""
+    model = _get_model()
+    vectors = model.encode([f'passage: {text}' for text in texts], normalize_embeddings=True, batch_size=16)
+    return [vector.tolist() for vector in vectors]
+
+
 def cosine_similarity(a: list[float], b: list[float]) -> float:
     # Both vectors are already L2-normalized (normalize_embeddings=True
     # above), so a plain dot product IS cosine similarity here.
