@@ -13,6 +13,9 @@ export interface SearchParams {
   esas_no?: string
   karar_no?: string
   sort?: 'relevance' | 'newest'
+  /** Also search the government sites, even if our own index has matches. */
+  live?: boolean
+  page?: number
 }
 
 export async function searchDocuments(params: SearchParams) {
@@ -20,11 +23,28 @@ export async function searchDocuments(params: SearchParams) {
   return res.data
 }
 
-export type SearchStage = 'db' | 'live' | 'rerank'
+export type SearchStage = 'db' | 'live'
+
+/** What kind of answer a result set is — see DocumentSearchView in the backend. */
+export interface SearchOutcome {
+  results: DocumentListItem[]
+  /** Size of the whole result set, across all pages. */
+  count: number
+  page: number
+  numPages: number
+  /** No document contains every search term; the closest matches are shown. */
+  fallback: boolean
+  /** The government sites were searched for this request. */
+  liveSearch: boolean
+  /** Embedding similarity contributed to the ranking. */
+  semantic: boolean
+  /** More documents match than the result set holds. */
+  moreAvailable: boolean
+}
 
 export interface SearchStreamHandlers {
   onProgress?: (stage: SearchStage) => void
-  onResults?: (results: DocumentListItem[], count: number, fallback: boolean, deepSearch: boolean) => void
+  onResults?: (outcome: SearchOutcome) => void
   onError?: (message: string) => void
 }
 
@@ -33,21 +53,25 @@ interface SearchStreamEvent {
   stage?: SearchStage
   results?: DocumentListItem[]
   count?: number
+  page?: number
+  num_pages?: number
   fallback?: boolean
-  deep_search?: boolean
+  live_search?: boolean
+  semantic?: boolean
+  more_available?: boolean
 }
 
-/** Streams search progress over SSE — same real 3-step pipeline
- * (db -> live -> rerank) as the plain searchDocuments() call, just with
- * progress events surfaced as they happen instead of one opaque wait
- * (product.md §14: a progress box reflecting real backend state, not a
- * fake timer). Same fetch+ReadableStream approach as streamAsk in chat.ts,
- * for the same reason: EventSource can't send an Authorization header. */
+/** Runs a search over SSE. The search is answered from our own index; a
+ * `live` progress event arrives only if the backend goes on to search the
+ * government sites (nothing found locally, or `live: true` was asked for),
+ * which is the one slow step worth showing progress for. fetch +
+ * ReadableStream, not EventSource, for the same reason as streamAsk in
+ * chat.ts: EventSource can't send an Authorization header. */
 export async function streamSearch(params: SearchParams, handlers: SearchStreamHandlers): Promise<void> {
   const token = getAccessToken()
   const query = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== '') query.set(key, String(value))
+    if (value !== undefined && value !== '' && value !== false) query.set(key, String(value))
   }
 
   let res: Response
@@ -64,7 +88,7 @@ export async function streamSearch(params: SearchParams, handlers: SearchStreamH
   }
 
   if (!res.ok || !res.body) {
-    handlers.onError?.('Sunucuya bağlanılamadı.')
+    handlers.onError?.(res.status === 401 ? 'Oturumunuz sona erdi. Lütfen yeniden giriş yapın.' : 'Arama yapılamadı.')
     return
   }
 
@@ -86,7 +110,16 @@ export async function streamSearch(params: SearchParams, handlers: SearchStreamH
         if (event.type === 'progress' && event.stage) {
           handlers.onProgress?.(event.stage)
         } else if (event.type === 'results') {
-          handlers.onResults?.(event.results ?? [], event.count ?? 0, event.fallback ?? false, event.deep_search ?? false)
+          handlers.onResults?.({
+            results: event.results ?? [],
+            count: event.count ?? 0,
+            page: event.page ?? 1,
+            numPages: event.num_pages ?? 1,
+            fallback: event.fallback ?? false,
+            liveSearch: event.live_search ?? false,
+            semantic: event.semantic ?? false,
+            moreAvailable: event.more_available ?? false,
+          })
         }
       } catch {
         // malformed/partial chunk — skip rather than crash the stream

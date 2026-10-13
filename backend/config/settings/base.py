@@ -185,6 +185,26 @@ def _env_flag(name: str, default: bool) -> bool:
 LIVE_SEARCH_ENABLED = _env_flag('LIVE_SEARCH_ENABLED', True)
 EMBEDDINGS_ENABLED = _env_flag('EMBEDDINGS_ENABLED', True)
 
+# The live government sites are searched automatically when the local
+# index returns fewer results than this (product-v2.md §3). 1 means "only
+# when we found nothing".
+SEARCH_MIN_LOCAL_RESULTS = int(os.environ.get('SEARCH_MIN_LOCAL_RESULTS', '1'))
+# How long a search waits for the query's embedding before going ahead on
+# the lexical leg alone. A warm model answers in tens of milliseconds.
+SEARCH_QUERY_EMBED_TIMEOUT = float(os.environ.get('SEARCH_QUERY_EMBED_TIMEOUT', '4'))
+# Cosine-distance cutoffs for the semantic leg. Measured with
+# multilingual-e5-small on a 112-document sample (2026-10): the best match
+# for a relevant legal question sat at 0.09–0.14, and for an unrelated one
+# ("çikolatalı kek tarifi") at 0.20–0.21. That is a small sample; re-tune
+# both against the Phase 4 benchmark, and whenever the model changes.
+#   - a neighbour further than MAX_DISTANCE is left out of the ranking;
+#   - with no lexical match at all, only neighbours within
+#     ONLY_MAX_DISTANCE count as results (SEARCH_SEMANTIC_ONLY turns that
+#     case off entirely).
+SEARCH_SEMANTIC_MAX_DISTANCE = float(os.environ.get('SEARCH_SEMANTIC_MAX_DISTANCE', '0.17'))
+SEARCH_SEMANTIC_ONLY = _env_flag('SEARCH_SEMANTIC_ONLY', True)
+SEARCH_SEMANTIC_ONLY_MAX_DISTANCE = float(os.environ.get('SEARCH_SEMANTIC_ONLY_MAX_DISTANCE', '0.16'))
+
 # --- AI Assistant (product.md §5) ---
 
 ANTHROPIC_API_KEY = os.environ.get('ANTHROPIC_API_KEY', '')

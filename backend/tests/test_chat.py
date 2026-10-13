@@ -194,7 +194,7 @@ def test_sources_found_but_no_provider_lists_them_without_an_answer(settings):
     assert done['grounded'] is False
     assert 'yapılandırılmamış' in done['full_text']
     assert [c['document_id'] for c in done['citations']] == [str(document.id)]
-    assert [e['stage'] for e in events if e['type'] == 'retrieving'] == ['db', 'live', 'rerank']
+    assert [e['stage'] for e in events if e['type'] == 'retrieving'] == ['db']  # found locally: no live stage
 
 
 def test_document_scoped_chat_uses_only_that_document(settings):

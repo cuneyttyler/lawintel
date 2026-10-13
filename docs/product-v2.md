@@ -65,7 +65,7 @@ This reverses the August decision, which is correct once the corpus is populated
 - **A direct esas or karar number lookup that misses locally always goes live**, since the user is asking for one specific decision.
 - **A manual "search live sources too" button** on every result page, for a lawyer who wants the most recent decisions checked.
 - **Live hits are still saved to the local index**, so the same search is local next time.
-- **Search terms that returned nothing locally are logged** and fed into the crawler's keyword list.
+- **Search terms that returned nothing locally are logged**, and the admin crawler screen can add them to a keyword crawl.
 - **The progress box shows only the stages that run.** A local-only search shows no multi-step box.
 - **Pagination.** The 20-result cap is removed.
 - **AI Sohbet uses the same rule**: local retrieval first, live only when local retrieval is empty.

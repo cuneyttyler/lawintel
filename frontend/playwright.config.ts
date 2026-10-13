@@ -31,7 +31,9 @@ export default defineConfig({
       command: `${python} scripts/e2e_server.py ${BACKEND_PORT}`,
       cwd: '../backend',
       url: `http://127.0.0.1:${BACKEND_PORT}/api/v1/health/`,
-      timeout: 180_000,
+      // Creating and migrating the database dominates; container storage on a
+      // developer machine can make that take minutes.
+      timeout: 600_000,
       reuseExistingServer: !!process.env.E2E_REUSE_SERVERS,
     },
     {

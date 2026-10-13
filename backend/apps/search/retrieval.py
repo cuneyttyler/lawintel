@@ -1,98 +1,238 @@
-"""Hybrid retrieval (technical.md §7): own-index search fused with each
-active source's live_search against the real government sites (adapters.py),
-deduped, with live-only hits persisted to our Document table on the way
-through — so the freshness gap between "live search found it" and "our index
-has it" closes itself on the next query for the same thing, per technical.md
-§7's self-healing design.
+"""Search and retrieval (product-v2.md §3, development-plan-v2.md Phase 3).
+
+Local first: every query is answered from our own index by two legs run in
+the database and fused —
+
+- a lexical leg over `Document.search_vector` (PostgreSQL full-text search:
+  Turkish stemming, plus prefix matching on diacritic-folded text so a
+  query typed without Turkish characters or in a different inflection
+  still matches);
+- a semantic leg over `Document.embedding` (pgvector), which finds
+  passages that mean the same thing without sharing the words.
+
+The government sites are searched live only when the local index has
+nothing for the query, when an exact esas/karar number lookup misses, or
+when the caller asks for it. Whatever a live search finds is stored, so the
+same query is local the next time.
+
+Until 2026-10 the live leg ran on every query, because the index was too
+thin to trust (product.md §14.5). With a populated corpus that is 6–20
+seconds of waiting on four external sites for no benefit.
 """
 
 import concurrent.futures
 import itertools
+import re
+from datetime import date
+from functools import reduce
+from operator import and_, or_
 
 from django import db as django_db
 from django.conf import settings
-from django.db.models import Q
+from django.contrib.postgres.search import SearchQuery, SearchRank
+from django.db.models import F, Q, Value
+from pgvector.django import CosineDistance
 
 from apps.documents.models import Document
 from apps.jurisdictions.models import Source
 
 from .adapters import ADAPTER_REGISTRY, LiveResult
-from .text import extract_keywords, keyword_score, normalize_turkish
+from .models import SearchMiss
+from .text import extract_keywords, keyword_score, normalize_turkish, query_terms, root_of
 
-# Wall-clock budgets for the live leg (technical.md §7: "bounded timeout so a
-# slow/unavailable government site degrades gracefully — own-index results
-# still return — rather than stalling the whole query"). Each phase runs all
-# sources concurrently and gives up on stragglers rather than waiting serially
-# for 4 external government sites, which measured ~60s sequential.
+# Wall-clock budgets for the live leg: each phase runs all sources
+# concurrently and gives up on stragglers, so one slow government site
+# degrades the answer instead of stalling it.
 _SEARCH_PHASE_BUDGET = 10.0
 _FETCH_PHASE_BUDGET = 10.0
 _FETCH_BUDGET_COUNT = 6  # total full-text fetches across all sources, not per-source
 
+# How many matching rows are scored for relevance. Scoring has to read
+# each row's whole text vector (about 0.1 ms per decision, measured), so a
+# very common word ("kira") must not mean scoring a tenth of the corpus:
+# the most recent RANK_POOL matches are scored and the rest left out.
+RANK_POOL = 1000
+# The most results any one query returns, across all pages.
+RESULT_WINDOW = 200
+VECTOR_CANDIDATES = 100
+_RRF_K = 60
 
-def keyword_filter(qs, keywords: list[str], *, extra_fields: tuple[str, ...] = ()):
-    """OR-match: a document qualifies if it contains ANY keyword. Ranking
-    (rank_by_keywords) is what actually orders relevance — this just widens
-    the candidate set so one missing word doesn't zero out the results.
+# Columns a result list never needs and that are large: the text itself
+# (tens of kilobytes per decision), its folded copy, its text vector and
+# its embedding. Loading them for 200 results is megabytes per search.
+# Whoever needs the text for a handful of documents (a page of snippets,
+# chat grounding) loads it for those with `attach_text`.
+HEAVY_FIELDS = ('full_text', 'normalized_text', 'search_vector', 'embedding')
 
-    `keywords` are assumed already Turkish-diacritic-normalized (extract_keywords
-    does this), so the main text match is against `normalized_text`, not the
-    raw `title`/`full_text` — a normalized keyword would never match
-    diacritic-containing raw text via plain icontains otherwise."""
+_CASE_NUMBER_RE = re.compile(r'\b\d{4}/\d{1,7}\b')
 
-    q_obj = Q()
-    for kw in keywords:
-        q_obj |= Q(normalized_text__icontains=kw)
-        for field in extra_fields:
-            q_obj |= Q(**{f'{field}__icontains': kw})
-    return qs.filter(q_obj)
+
+# --- the two local legs ------------------------------------------------------
+
+def _term_query(raw: str, folded: str) -> SearchQuery:
+    """One query word: its Turkish stem, or any word starting with the root
+    of its folded form. The second half is what lets "guncellenmesi" find
+    "güncellenmesi", "kira" find "kiracı", and "sözleşmesi" find
+    "sözleşmelerin" (see text.root_of). Two-letter words ("iş") match whole
+    words only — as a prefix they would match half the language."""
+    lexeme = f"'{root_of(folded)}':*" if len(folded) >= 3 else f"'{folded}'"
+    return (
+        SearchQuery(raw, config='turkish', search_type='plain')
+        | SearchQuery(lexeme, config='simple', search_type='raw')
+    )
+
+
+def build_text_queries(q: str) -> tuple[SearchQuery, SearchQuery] | None:
+    """(every term, any term), or None when the query has no usable word."""
+    terms = query_terms(q)
+    if not terms:
+        return None
+    parts = [_term_query(raw, folded) for raw, folded in terms]
+    return reduce(and_, parts), reduce(or_, parts)
+
+
+def _newest(qs):
+    return qs.order_by(F('decision_date').desc(nulls_last=True))
+
+
+def _match_pool(qs, all_terms: SearchQuery, any_term: SearchQuery, size: int) -> tuple[list, set]:
+    """Ids of up to `size` matching documents, most recent first — those
+    containing every term, topped up with those containing any — and the
+    set of ids that contain every term.
+
+    Written as plain "filter by text query, order by date, limit" so the
+    planner can choose: for a rare term, the text index then a small sort;
+    for a very common one, a walk down the date index that stops as soon
+    as it has enough. Neither reads a text vector it does not have to."""
+    with_all = list(_newest(qs.filter(search_vector=all_terms)).values_list('id', flat=True)[:size])
+    pool = list(with_all)
+    if len(pool) < size and str(all_terms) != str(any_term):
+        pool += list(
+            _newest(qs.filter(search_vector=any_term).exclude(id__in=with_all))
+            .values_list('id', flat=True)[:size - len(pool)]
+        )
+    return pool, set(with_all)
+
+
+def lexical_search(qs, q: str, *, limit: int | None = None) -> tuple[list[Document], bool]:
+    """Best full-text matches within `qs`, most relevant first. Documents
+    containing every term come before those containing only some. Returns
+    (documents, whether any document contained every term)."""
+    queries = build_text_queries(q)
+    if queries is None:
+        return [], False
+    all_terms, any_term = queries
+    limit = limit or RESULT_WINDOW
+
+    pool, with_all = _match_pool(qs, all_terms, any_term, RANK_POOL)
+    if not pool:
+        return [], False
+    scored = list(
+        Document.objects.filter(id__in=pool)
+        .select_related('source', 'source__country').defer(*HEAVY_FIELDS)
+        .annotate(rank=SearchRank(F('search_vector'), any_term, cover_density=True, normalization=Value(1)))
+    )
+    scored.sort(key=lambda d: (d.id in with_all, d.rank, d.decision_date or date.min), reverse=True)
+    return scored[:limit], bool(with_all)
+
+
+def attach_text(documents) -> None:
+    """Loads `full_text` for these documents in one query. Result lists are
+    fetched without it (HEAVY_FIELDS); call this on the few that are about
+    to be shown or sent to the model."""
+    missing = [d for d in documents if 'full_text' in d.get_deferred_fields()]
+    if not missing:
+        return
+    texts = dict(Document.objects.filter(id__in=[d.id for d in missing]).values_list('id', 'full_text'))
+    for doc in missing:
+        doc.full_text = texts.get(doc.id, '')
+
+
+def case_number_matches(qs, q: str) -> list[Document]:
+    """Documents whose esas or karar number is written out in the query —
+    the "I saw E.2021/7042 cited, take me to it" case, which should come
+    first whatever else the query says."""
+    numbers = _CASE_NUMBER_RE.findall(q)
+    if not numbers:
+        return []
+    return list(
+        qs.filter(Q(esas_no__in=numbers) | Q(karar_no__in=numbers))
+        .select_related('source', 'source__country').defer(*HEAVY_FIELDS)[:20]
+    )
+
+
+def semantic_search(qs, q: str, *, limit: int = VECTOR_CANDIDATES) -> list[Document]:
+    """Documents near the query by embedding, closest first, each tagged
+    with `.distance`. Only those within SEARCH_SEMANTIC_MAX_DISTANCE: every
+    query has a hundred nearest neighbours, and letting the unrelated ones
+    into the fusion would reward documents for merely existing. Empty when
+    embeddings are off or the model is not ready in time — search then
+    simply runs on the lexical leg."""
+    from . import embeddings
+
+    vector = embeddings.embed_query_within(q, settings.SEARCH_QUERY_EMBED_TIMEOUT)
+    if vector is None:
+        return []
+    nearest = (
+        qs.filter(embedding__isnull=False)
+        .select_related('source', 'source__country').defer(*HEAVY_FIELDS)
+        .annotate(distance=CosineDistance('embedding', vector))
+        .order_by('distance')[:limit]
+    )
+    return [doc for doc in nearest if doc.distance <= settings.SEARCH_SEMANTIC_MAX_DISTANCE]
+
+
+def fuse(*ranked_lists: list[Document], limit: int) -> list[Document]:
+    """Reciprocal rank fusion: a document's score is the sum of 1/(k+rank)
+    over the lists it appears in. Needs no score calibration between the
+    two legs, which have nothing comparable to calibrate."""
+    scores: dict = {}
+    by_id: dict = {}
+    for ranked in ranked_lists:
+        for position, doc in enumerate(ranked):
+            scores[doc.id] = scores.get(doc.id, 0.0) + 1.0 / (_RRF_K + position + 1)
+            by_id.setdefault(doc.id, doc)
+    ordered = sorted(scores, key=scores.get, reverse=True)
+    return [by_id[doc_id] for doc_id in ordered[:limit]]
+
+
+def local_search(qs, q: str, *, limit: int | None = None) -> dict:
+    """Both legs over our own index. `found` is what decides whether the
+    live sites are consulted: a lexical match, or a semantic match close
+    enough to stand on its own. Semantic neighbours alone are not evidence
+    that we hold anything relevant — every query has nearest neighbours."""
+    limit = limit or RESULT_WINDOW
+    exact = case_number_matches(qs, q)
+    lexical, has_all_terms = lexical_search(qs, q, limit=limit)
+    semantic = semantic_search(qs, q) if (lexical or settings.SEARCH_SEMANTIC_ONLY) else []
+
+    if lexical or exact:
+        documents = fuse(exact, lexical, semantic, limit=limit)
+        if exact:  # a number written out in the query is not a ranking question
+            exact_ids = {d.id for d in exact}
+            documents = exact + [d for d in documents if d.id not in exact_ids]
+        return {'documents': documents[:limit], 'found': True, 'has_all_terms': has_all_terms or bool(exact),
+                'semantic': bool(semantic), 'more_available': len(lexical) >= limit}
+
+    close = [d for d in semantic if d.distance <= settings.SEARCH_SEMANTIC_ONLY_MAX_DISTANCE]
+    return {'documents': close[:limit], 'found': bool(close), 'has_all_terms': False,
+            'semantic': bool(close), 'more_available': False}
+
+
+def record_miss(q: str, doc_type: str = '') -> None:
+    """Remembers a query our index had nothing for (apps.search.models)."""
+    normalized = ' '.join(normalize_turkish(q).split())[:255]
+    if not normalized:
+        return
+    updated = SearchMiss.objects.filter(normalized_query=normalized).update(count=F('count') + 1, query=q[:255])
+    if not updated:
+        SearchMiss.objects.get_or_create(
+            normalized_query=normalized, defaults={'query': q[:255], 'doc_type': doc_type},
+        )
 
 
 def rank_by_keywords(documents, keywords: list[str]) -> list[Document]:
     return sorted(documents, key=lambda d: keyword_score(f'{d.title} {d.full_text}', keywords), reverse=True)
-
-
-def deep_search_rerank(query: str, documents: list[Document]) -> list[Document]:
-    """Re-ranks an already-gathered (keyword + live-source) candidate set by
-    embedding similarity against the *original* query text (not just its
-    extracted keywords) — this is what surfaces a passage that means the
-    same thing as the query without sharing its exact words, which pure
-    keyword matching structurally cannot do. Runs for every real,
-    relevance-sorted search (product.md §14 — "keyword search, then filter
-    with an embedding search," now the standard pipeline, not an opt-in
-    mode) via `DocumentSearchView`.
-
-    This does real model inference per candidate, so it's not cheap —
-    acceptable because it's applied after keyword+live retrieval have
-    already narrowed the candidate set, not over the whole corpus. Missing
-    embeddings are computed here (in an isolated subprocess — see
-    embeddings.embed_batch_isolated for why) and cached back onto the row,
-    so repeat searches over the same documents get progressively cheaper.
-    If embedding fails entirely (the model crashed, timed out, whatever),
-    this returns the candidates unranked rather than raising — a failed
-    semantic re-rank should degrade to "just show the keyword results," not
-    break the request."""
-    if not documents:
-        return documents
-    from .embeddings import cosine_similarity, embed_batch_isolated
-
-    to_embed = [(f'{doc.title} {doc.full_text}'[:2000], 'passage') for doc in documents if doc.embedding is None]
-    if to_embed:
-        computed = embed_batch_isolated(to_embed)
-        if computed is not None:
-            it = iter(computed)
-            for doc in documents:
-                if doc.embedding is None:
-                    doc.embedding = next(it)
-                    doc.save(update_fields=['embedding'])
-
-    query_result = embed_batch_isolated([(query, 'query')])
-    if query_result is None or any(doc.embedding is None for doc in documents):
-        return documents  # embedding unavailable — degrade to Precision-stage order, don't fail the request
-    query_vec = query_result[0]
-
-    scored = [(cosine_similarity(query_vec, doc.embedding), doc) for doc in documents]
-    scored.sort(key=lambda pair: pair[0], reverse=True)
-    return [doc for _, doc in scored]
 
 
 def dedup_by_content_hash(documents) -> list[Document]:
@@ -119,18 +259,7 @@ def dedup_by_content_hash(documents) -> list[Document]:
     return result
 
 
-def own_index_search(query: str, *, country: str | None = None, limit: int = 8) -> list[Document]:
-    keywords = extract_keywords(query)
-    if not keywords:
-        return []
-
-    qs = Document.objects.select_related('source')
-    if country:
-        qs = qs.filter(source__country_id=country)
-
-    candidates = list(keyword_filter(qs, keywords))
-    return rank_by_keywords(candidates, keywords)[:limit]
-
+# --- the live leg ------------------------------------------------------------
 
 def _search_one_source(source_key: str, adapter_cls, query: str, country: str | None, limit: int):
     """Runs in a worker thread — must manage its own DB connection state."""
@@ -153,7 +282,7 @@ def _ingest_live_result(source: Source, adapter, live_result: LiveResult) -> Doc
         return existing
 
     try:
-        raw = adapter.fetch_document(live_result.external_id, metadata=live_result.metadata)
+        raw = live_result.document or adapter.fetch_document(live_result.external_id, metadata=live_result.metadata)
     except Exception:
         return None
     if raw is None or not raw.full_text.strip():
@@ -228,112 +357,130 @@ def live_search_and_ingest(query: str, *, country: str | None = None, limit: int
     return documents
 
 
-def retrieve_with_progress(query: str, *, country: str | None = None, limit: int = 8):
-    """The same 3-step pipeline as search_pipeline below, simplified for
-    RAG grounding (apps.rag.services.stream_answer): no filters, no sort
-    toggle — a chat answer always wants the most relevant grounding, so
-    embedding rerank always runs when there's a candidate to rank. Yields
-    ('progress', stage) for stage in {'db', 'live', 'rerank'}, then finally
-    ('result', documents).
+def _live_then_local(qs, q: str, country: str | None, limit: int) -> list[Document]:
+    """Runs the live leg, then reads the result back through `qs` so the
+    caller's filters (court, chamber, dates, document type) apply to what
+    was just fetched exactly as they do to everything else."""
+    fetched = live_search_and_ingest(q, country=country, limit=8)
+    if not fetched:
+        return []
+    kept = list(qs.filter(id__in=[d.id for d in fetched]).select_related('source', 'source__country'))
+    return rank_by_keywords(kept, extract_keywords(q))[:limit]
 
-    No early exit on own-index hit count (product.md §14, direct feedback:
-    "it doesn't even do live search" — applies equally to chat grounding,
-    not just the search UI; a handful of own-index matches isn't evidence
-    the best grounding is already found while the index is still thin)."""
+
+# --- pipelines ---------------------------------------------------------------
+
+def search_pipeline(qs, q: str, *, country: str | None = None, sort: str = 'relevance',
+                    live: bool = False, lookup_numbers: tuple[str, ...] = (), doc_type: str = ''):
+    """The search behind Karar Arama and Mevzuat Arama, as a generator:
+    yields ('progress', stage) for each stage that actually runs — 'db',
+    then 'live' only if the live sites are consulted — and finally
+    ('result', {...}).
+
+    `qs` is the already-filtered base queryset. The live sites are searched
+    when the local index has fewer than SEARCH_MIN_LOCAL_RESULTS matches,
+    when `live` is set, or when `lookup_numbers` is given (the esas/karar
+    number filters, with no query text) and nothing local matched them.
+
+    Result keys: documents (list, or the QuerySet itself when there is no
+    query text), fallback (no document contains every term; closest shown),
+    live_search (the live sites were consulted), semantic (the embedding
+    leg contributed), more_available (more matches exist than are returned).
+    """
+    result = {'documents': qs, 'fallback': False, 'live_search': False, 'semantic': False, 'more_available': False}
+
+    if not q:
+        if lookup_numbers and settings.LIVE_SEARCH_ENABLED and not qs.exists():
+            # Following a citation to a decision we do not hold yet: ask
+            # the sites for the number itself. Best effort — it relies on
+            # their keyword search matching a case number. `qs` is lazy, so
+            # the caller evaluating it afterwards sees whatever was stored.
+            yield ('progress', 'live')
+            result['live_search'] = True
+            live_search_and_ingest(' '.join(lookup_numbers), country=country, limit=8)
+        yield ('result', result)
+        return
+
     yield ('progress', 'db')
-    own = own_index_search(query, country=country, limit=limit)
-    seen_ids = {d.id for d in own}
 
-    yield ('progress', 'live')
-    live = [d for d in live_search_and_ingest(query, country=country, limit=limit) if d.id not in seen_ids]
+    if q.startswith('"') and q.endswith('"') and len(q) > 2:
+        # Exact-phrase search — a quoted phrase is a deliberately precise
+        # request, so no semantic leg and no "closest match" padding. Still
+        # diacritic-folded: a keyboard without Turkish characters shouldn't
+        # defeat an otherwise-correct phrase.
+        phrase = ' '.join(normalize_turkish(q[1:-1]).split())
+        documents = list(
+            _newest(qs.filter(search_vector=SearchQuery(phrase, config='simple', search_type='phrase')))
+            .select_related('source', 'source__country').defer(*HEAVY_FIELDS)[:RESULT_WINDOW]
+        ) if phrase else []
+        result.update(documents=documents, more_available=len(documents) >= RESULT_WINDOW)
+    elif sort == 'newest':
+        # Chronological order is the whole request: lexical matches only,
+        # all-terms matches if there are any, otherwise any-term matches.
+        queries = build_text_queries(q)
+        documents, fallback = [], False
+        if queries is not None:
+            all_terms, any_term = queries
+            base = _newest(qs.select_related('source', 'source__country').defer(*HEAVY_FIELDS))
+            documents = list(base.filter(search_vector=all_terms)[:RESULT_WINDOW])
+            if not documents:
+                documents = list(base.filter(search_vector=any_term)[:RESULT_WINDOW])
+                fallback = bool(documents)
+        exact = case_number_matches(qs, q)
+        if exact:
+            documents = exact + [d for d in documents if d.id not in {e.id for e in exact}]
+        result.update(documents=documents, fallback=fallback, more_available=len(documents) >= RESULT_WINDOW)
+    else:
+        found = local_search(qs, q)
+        result.update(
+            documents=found['documents'], fallback=found['found'] and not found['has_all_terms'],
+            semantic=found['semantic'], more_available=found['more_available'],
+        )
 
-    merged = own + live
-    keywords = extract_keywords(query)
-    ranked = merged if not keywords else rank_by_keywords(merged, keywords)
-    deduped = dedup_by_content_hash(ranked)
+    local_count = len(result['documents'])
+    if local_count == 0:
+        record_miss(q, doc_type)
 
-    if deduped:
-        yield ('progress', 'rerank')
-        deduped = deep_search_rerank(query, deduped)
+    if settings.LIVE_SEARCH_ENABLED and (live or local_count < settings.SEARCH_MIN_LOCAL_RESULTS):
+        yield ('progress', 'live')
+        result['live_search'] = True
+        fetched = _live_then_local(qs, q, country, RESULT_WINDOW)
+        known = {d.id for d in result['documents']}
+        new = [d for d in fetched if d.id not in known]
+        if new:
+            # Freshly fetched documents go first: the user either had
+            # nothing or explicitly asked for what the sites have now.
+            result['documents'] = new + result['documents']
+            if local_count == 0:
+                result['fallback'] = True
 
-    yield ('result', deduped[:limit])
+    yield ('result', result)
+
+
+def retrieve_with_progress(query: str, *, country: str | None = None, limit: int = 8):
+    """Grounding retrieval for AI Sohbet: the same local-first rule as
+    search, without filters. Yields ('progress', stage) for the stages that
+    run, then ('result', documents)."""
+    yield ('progress', 'db')
+    qs = Document.objects.all()
+    if country:
+        qs = qs.filter(source__country_id=country)
+
+    documents = dedup_by_content_hash(local_search(qs, query, limit=limit * 3)['documents'])[:limit]
+    if not documents:
+        record_miss(query)
+        if settings.LIVE_SEARCH_ENABLED:
+            yield ('progress', 'live')
+            documents = dedup_by_content_hash(_live_then_local(qs, query, country, limit))
+    documents = documents[:limit]
+    attach_text(documents)
+    yield ('result', documents)
 
 
 def retrieve(query: str, *, country: str | None = None, limit: int = 8) -> list[Document]:
-    """Non-streaming wrapper around retrieve_with_progress for callers that
-    don't need progress events — just drains the generator and returns the
-    final result."""
+    """Non-streaming wrapper around retrieve_with_progress."""
     documents: list[Document] = []
     for kind, payload in retrieve_with_progress(query, country=country, limit=limit):
         if kind == 'result':
             documents = payload
     return documents
-
-
-def search_pipeline(qs, q: str, *, country: str | None = None, sort: str = 'relevance', and_threshold: int = 3):
-    """The full 3-step search pipeline (product.md §14, direct feedback),
-    as a generator so callers can surface real progress instead of a fake
-    timer: yields ('progress', stage) for stage in {'db', 'live', 'rerank'}
-    as each stage starts, then finally ('result', {'documents', 'fallback',
-    'deep_search'}). Shared by DocumentSearchView (drains it, ignoring
-    progress) and DocumentSearchStreamView (forwards progress as SSE
-    events) — one implementation, so streaming and non-streaming search
-    can never silently diverge in behavior.
-
-    `qs` is the already-filtered base queryset (chamber/date/doc_type/etc.
-    already applied by the caller) — this only handles the query-matching
-    and ranking logic. Step 3 (embedding rerank) is skipped when
-    sort='newest' (explicit chronological order) or there's no query."""
-    if not q:
-        yield ('result', {'documents': qs, 'fallback': False, 'deep_search': False})
-        return
-
-    if q.startswith('"') and q.endswith('"') and len(q) > 1:
-        # Exact-phrase search — no fallback, a quoted phrase is a
-        # deliberately precise request. Still diacritic-folded: a
-        # Turkish-keyboard typo shouldn't defeat an otherwise-correct
-        # exact phrase.
-        yield ('progress', 'db')
-        phrase = normalize_turkish(q[1:-1])
-        docs = qs.filter(normalized_text__icontains=phrase)
-        yield ('result', {'documents': docs, 'fallback': False, 'deep_search': False})
-        return
-
-    yield ('progress', 'db')
-    and_qs = qs
-    for term in q.split():
-        and_qs = and_qs.filter(
-            Q(normalized_text__icontains=normalize_turkish(term))
-            | Q(esas_no__icontains=term) | Q(karar_no__icontains=term)
-        )
-    and_results = list(and_qs[:and_threshold])
-    # `fallback` is UI messaging only ("no exact match, showing closest
-    # results") — it no longer gates whether live search runs; live search
-    # always runs below regardless (product.md §14, direct feedback: "it
-    # doesn't even do live search").
-    fallback_used = len(and_results) < and_threshold
-
-    keywords = extract_keywords(q)
-    if not keywords:
-        docs = and_results if and_results else []
-        yield ('result', {'documents': docs, 'fallback': fallback_used, 'deep_search': False})
-        return
-
-    candidates = list(keyword_filter(qs, keywords, extra_fields=('esas_no', 'karar_no')))
-    seen_ids = {d.id for d in candidates}
-    candidates += [d for d in and_results if d.id not in seen_ids]
-    seen_ids.update(d.id for d in and_results)
-
-    yield ('progress', 'live')
-    live_docs = live_search_and_ingest(q, country=country, limit=8)
-    candidates += [d for d in live_docs if d.id not in seen_ids]
-
-    ranked = rank_by_keywords(candidates, keywords)
-
-    deep_search_used = False
-    if sort != 'newest':
-        yield ('progress', 'rerank')
-        ranked = deep_search_rerank(q, ranked)
-        deep_search_used = True
-
-    yield ('result', {'documents': ranked, 'fallback': fallback_used, 'deep_search': deep_search_used})

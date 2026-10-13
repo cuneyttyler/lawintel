@@ -2,25 +2,26 @@
 import { computed } from 'vue'
 
 // Plain-language labels on purpose — lawyers using this don't need to know
-// "embedding" is involved, just what's actually happening.
+// how the search works, just what is happening right now.
 const STEPS = [
   { key: 'db', label: 'Veritabanımızda aranıyor' },
-  { key: 'live', label: "Yargıtay, Danıştay, AYM ve mevzuat.gov.tr'de canlı aranıyor" },
-  { key: 'rerank', label: 'Sonuçlar alaka düzeyine göre sıralanıyor' },
+  { key: 'live', label: "Yargıtay, Danıştay, bölge mahkemeleri, AYM ve mevzuat.gov.tr'de canlı aranıyor" },
 ] as const
 
 const props = defineProps<{
-  /** Current stage reported by the backend, or null when idle/done. */
-  activeStage: 'db' | 'live' | 'rerank' | null
+  /** Current stage reported by the backend, or null before the first one. */
+  activeStage: 'db' | 'live' | null
 }>()
 
 const activeIndex = computed(() => STEPS.findIndex((s) => s.key === props.activeStage))
 
-function stepState(index: number): 'pending' | 'active' | 'done' {
-  if (activeIndex.value === -1) return 'pending'
-  if (index < activeIndex.value) return 'done'
-  if (index === activeIndex.value) return 'active'
-  return 'pending'
+// Only the stages that are actually happening are listed. Most searches are
+// answered from our own index and never reach the live step, so showing it
+// as "pending" would promise something that is not going to occur.
+const visibleSteps = computed(() => STEPS.slice(0, Math.max(activeIndex.value, 0) + 1))
+
+function stepState(index: number): 'active' | 'done' {
+  return index < activeIndex.value ? 'done' : 'active'
 }
 </script>
 
@@ -28,8 +29,9 @@ function stepState(index: number): 'pending' | 'active' | 'done' {
   <div
     class="flex flex-col gap-2 rounded-lg border px-4 py-3 text-sm"
     style="border-color: var(--color-border); background: var(--color-surface)"
+    role="status"
   >
-    <div v-for="(step, i) in STEPS" :key="step.key" class="flex items-center gap-2.5">
+    <div v-for="(step, i) in visibleSteps" :key="step.key" class="flex items-center gap-2.5">
       <span
         v-if="stepState(i) === 'done'"
         class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] leading-none"
@@ -38,18 +40,11 @@ function stepState(index: number): 'pending' | 'active' | 'done' {
         ✓
       </span>
       <span
-        v-else-if="stepState(i) === 'active'"
+        v-else
         class="h-4 w-4 shrink-0 animate-spin rounded-full border-2"
         style="border-color: var(--color-border); border-top-color: var(--color-primary)"
       />
-      <span
-        v-else
-        class="h-4 w-4 shrink-0 rounded-full border-2"
-        style="border-color: var(--color-border)"
-      />
-      <span :style="stepState(i) === 'pending' ? 'color: var(--color-text-muted)' : ''">
-        {{ step.label }}
-      </span>
+      <span>{{ step.label }}</span>
     </div>
   </div>
 </template>

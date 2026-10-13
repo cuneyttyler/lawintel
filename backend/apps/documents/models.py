@@ -63,10 +63,9 @@ class Document(models.Model):
     # reserved for future chunk-level RAG grounding once a chunking
     # pipeline exists. Search results are Document rows, so Deep Search
     # reranks at that same granularity rather than requiring chunking to be
-    # built first. Computed lazily, only on a Deep Search hit, and cached
-    # back onto the row (apps.search.retrieval.deep_search_rerank) — NOT at
-    # ingestion time, so a crawl never depends on the embedding model being
-    # loadable/fast; ordinary crawling and Deep Search stay decoupled.
+    # built first. Filled in by apps.search.tasks.embed_pending_documents
+    # shortly after ingestion, never during it, so a crawl does not depend
+    # on the embedding model being loadable or fast.
     embedding = VectorField(dimensions=EMBEDDING_DIMENSIONS, null=True, blank=True)
     # Full-text index, maintained by PostgreSQL itself (a stored generated
     # column), so no code path can leave it stale. Three parts:
@@ -97,6 +96,8 @@ class Document(models.Model):
             ),
             models.Index(fields=['esas_no'], name='document_esas_no_idx'),
             models.Index(fields=['karar_no'], name='document_karar_no_idx'),
+            models.Index(fields=['-decision_date'], name='document_decision_date_idx'),
+            models.Index(fields=['source', 'court_chamber'], name='document_source_chamber_idx'),
         ]
 
     def save(self, *args, **kwargs):

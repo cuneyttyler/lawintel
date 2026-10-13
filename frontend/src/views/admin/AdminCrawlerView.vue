@@ -2,11 +2,12 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import * as adminCrawler from '@/api/adminCrawler'
-import type { Coverage, CrawlJob, CrawlMode, CrawlStatus, SourceCoverage } from '@/api/adminCrawler'
+import type { Coverage, CrawlJob, CrawlMode, CrawlStatus, MissedSearch, SourceCoverage } from '@/api/adminCrawler'
 
 const coverage = ref<Coverage | null>(null)
 const jobs = ref<CrawlJob[]>([])
 const defaultKeywordsHint = ref('')
+const missedSearches = ref<MissedSearch[]>([])
 
 const sourceId = ref<number | null>(null)
 const mode = ref<CrawlMode>('date_range')
@@ -49,6 +50,17 @@ async function loadDefaultKeywords() {
   defaultKeywordsHint.value = (await adminCrawler.getDefaultKeywords()).join(', ')
 }
 
+async function loadMissedSearches() {
+  missedSearches.value = await adminCrawler.getMissedSearches()
+}
+
+// Adds what users searched for and did not find to the keyword box.
+function useMissedSearches() {
+  const current = seedKeywords.value.split(',').map((k) => k.trim()).filter(Boolean)
+  const merged = [...new Set([...current, ...missedSearches.value.map((m) => m.query)])]
+  seedKeywords.value = merged.join(', ')
+}
+
 function errorText(err: unknown, fallback: string) {
   const data = (err as { response?: { data?: unknown } })?.response?.data
   if (!data) return fallback
@@ -75,7 +87,7 @@ async function startCrawl() {
       ...(mode.value === 'date_range' ? { date_from: dateFrom.value, date_to: dateTo.value } : {}),
     })
     seedKeywords.value = ''
-    await Promise.all([loadJobs(), loadCoverage()])
+    await Promise.all([loadJobs(), loadCoverage(), loadMissedSearches()])
   } catch (err) {
     startError.value = errorText(err, 'Tarama başlatılamadı.')
   } finally {
@@ -129,7 +141,7 @@ const number = (n: number) => n.toLocaleString('tr-TR')
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
 onMounted(async () => {
-  await Promise.all([loadCoverage(), loadJobs(), loadDefaultKeywords()])
+  await Promise.all([loadCoverage(), loadJobs(), loadDefaultKeywords(), loadMissedSearches()])
   // The crawl runs on a background worker; this re-reads its state while
   // anything is in flight, and the coverage numbers along with it.
   pollTimer = setInterval(() => {
@@ -250,6 +262,16 @@ onUnmounted(() => {
           class="w-full rounded-lg border px-3 py-2 text-sm"
           style="border-color: var(--color-border); background: var(--color-surface)"
         />
+        <button
+          v-if="missedSearches.length"
+          type="button"
+          class="mt-1 text-xs underline"
+          style="color: var(--color-primary)"
+          :title="missedSearches.slice(0, 15).map((m) => `${m.query} (${m.count})`).join(', ')"
+          @click="useMissedSearches"
+        >
+          Kullanıcıların arayıp bulamadığı {{ missedSearches.length }} sorguyu ekle
+        </button>
       </div>
 
       <div class="flex flex-wrap items-center gap-4">

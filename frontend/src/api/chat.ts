@@ -20,7 +20,7 @@ export async function getSession(id: string) {
   return res.data
 }
 
-export type RetrievalStage = 'db' | 'live' | 'rerank'
+export type RetrievalStage = 'db' | 'live'
 
 export interface StreamHandlers {
   onRetrieving?: (stage?: RetrievalStage) => void

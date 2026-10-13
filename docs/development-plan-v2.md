@@ -158,15 +158,40 @@ Rough size of the backfill, from the one-day counts above: Yargıtay publishes o
 
 **Goal:** local-first search under one second, live search only as a fallback. Depends on Phase 2's schema, not on the backfill being complete.
 
-- [ ] Rewrite `search_pipeline` in [retrieval.py](../backend/apps/search/retrieval.py): full-text and vector candidates fetched in the database and fused into one ranking.
-- [ ] Keep exact-phrase search and the esas and karar number lookup as separate precise paths.
-- [ ] Change the live-search rule: run it only when local results fall below a configurable minimum (zero at launch), when an esas or karar lookup misses, or when the request carries an explicit `live=true`.
-- [ ] Apply the same rule to `retrieve_with_progress`, which the chat uses.
-- [ ] Record a `SearchMiss` whenever the local stage returns nothing.
-- [ ] Add pagination to the streaming search endpoint and remove the 20-result cap ([documents/views.py](../backend/apps/documents/views.py)).
-- [ ] Frontend: show the progress box only when live search runs; add the "search live sources too" button; add paging; show source freshness. Affects [SearchView.vue](../frontend/src/views/SearchView.vue) and [MevzuatSearchView.vue](../frontend/src/views/MevzuatSearchView.vue).
-- [ ] Tests: a query with local matches makes no outbound request; a query with none triggers live search; ranking tests on a fixed fixture corpus.
-- [ ] Load-test search against the real corpus and tune indexes.
+**Status:** built and tested (413 backend tests, 15 browser tests). The one-second target is **not yet demonstrated on a full corpus**, because the corpus does not exist yet; see the latency note below.
+
+- [x] `search_pipeline` rewritten: full-text and vector candidates fetched in the database and fused into one ranking ([retrieval.py](../backend/apps/search/retrieval.py)).
+- [x] Exact-phrase search and the esas/karar number lookup kept as separate precise paths, both on the full-text index.
+- [x] Live search runs only when local results fall below `SEARCH_MIN_LOCAL_RESULTS` (1 at launch), when a number lookup misses, or on `live=true`.
+- [x] The same rule in `retrieve_with_progress`, which the chat uses.
+- [x] A `SearchMiss` recorded whenever the local stage returns nothing, and a button on the crawler screen that feeds those queries into a keyword crawl.
+- [x] Paging on the streaming endpoint; the 20-result cap removed (200 results per query, 500 when browsing).
+- [x] Frontend: the progress box only while live search runs, the "Canlı kaynaklarda da ara" button, paging, notices; both search pages now share one composable and one results component.
+- [x] Tests: a query with local matches makes no live call; a query with none triggers it; matching and ordering on fixed fixtures.
+- [ ] Load-test against the real corpus and tune indexes. Blocked on the Phase 2 backfill.
+- [ ] Near-duplicate grouping by embedding similarity (moved here from Phase 2). Also blocked on a real corpus to tune the threshold against.
+
+Found along the way:
+
+- **PostgreSQL's Turkish stemmer is inconsistent across inflections** of the same word, so stemming alone missed obvious matches. Each term now also matches by prefix on a crudely stemmed root (`text.root_of`). This widens matching slightly; ranking keeps the order sensible.
+- **The stopword list contained English "is"**, which after folding is the Turkish word "iş" (work). Removed.
+- **Semantic neighbours need a distance cutoff.** Without one, every document is some query's 100th-nearest neighbour and rank fusion rewards it for that. Cutoffs were set from a small sample and need re-tuning with the Phase 4 benchmark.
+
+Latency so far:
+
+Measured only on a synthetic set of 3,100 documents (`backend/scripts/perf_search.py`: the development database's documents copied twenty times, with random vectors as embeddings), on the development machine's container storage, which is slow:
+
+| Query | Result |
+|---|---|
+| One common word, several words, or a full question | 140 to 210 ms |
+| Exact phrase | about 20 ms |
+| Listing with filters and no query | about 20 ms |
+| Esas number lookup | about 2 ms |
+| Semantic leg alone (vector lookup, model excluded) | 6 to 10 ms |
+
+Nearly all of the 140 to 210 ms is relevance scoring, which reads the text vector of every document in the pool (about 0.15 ms each) and is capped by `RANK_POOL` at 1,000 documents whatever the corpus size. What grows with the corpus is choosing that pool, and that has not been measured: a larger build was attempted and abandoned because the container's disk took minutes to create a database. The first version of this code scored up to 3,000 documents and evaluated an extra text match on every matching row; the measurement showed 220 to 730 ms on this same small set, and the code was restructured as a result.
+
+The honest summary: nothing here shows the one-second target is met on a million documents, and nothing suggests it cannot be. It has to be measured on the real corpus, on production-class storage.
 
 **Finished when:** the first page returns in under one second at the 95th percentile on the full corpus, and both live-search behaviours are covered by tests.
 

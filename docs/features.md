@@ -30,28 +30,38 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 
 ## 3. Karar Arama (`/arama`)
 
-- **Free-text search** over decisions only, with an initial unfiltered listing on page load.
+- **Free-text search** over decisions only, with an initial unfiltered listing on page load. The query can be keywords or a plain-language description of a dispute.
+- **Matching**:
+  - Turkish characters are optional: `guncellenmesi` matches `güncellenmesi`;
+  - inflected forms find each other: `sözleşmesi` matches `sözleşmelerin`, `kira` matches `kiracı`;
+  - a two-letter word such as `iş` matches whole words only;
+  - a case number in the query (`2021/7042`) puts the decision with that esas or karar number first.
 - **Exact phrase** with a `"quoted query"`.
-- **Turkish diacritic folding**: `guncellenmesi` matches `güncellenmesi`.
+- **Ordering** (En alakalı): documents containing every search term come first, then by relevance with a title match above a body match; documents that are close in meaning are mixed in when the embedding model is available.
 - **Filters**, each re-running the search on change:
   - court/source dropdown;
-  - chamber (daire) dropdown, which reloads when the source changes;
+  - chamber (daire) dropdown, which reloads and clears when the source changes;
   - date from / date to.
-- **Sort toggle**: En alakalı / En yeni.
-- **Direct Esas No / Karar No lookup**: a collapsible section with a "Bul" button. Either field works alone.
-- **Live three-step progress box**: own database → live Yargıtay/Danıştay/AYM/mevzuat.gov.tr → rerank.
-- **Live source search**: hits from the government sites are saved into the local index. Each phase has roughly a 10-second budget so a slow site doesn't block results.
-- **Embedding rerank**: runs on relevance sort, is skipped on "En yeni", and falls back to keyword order if the embedding fails.
-- **Result notices**: result count, "expanded by live search and reranked", and "no exact match, showing closest".
+- **Sort toggle**: En alakalı / En yeni. "En yeni" lists matches by decision date.
+- **Direct Esas No / Karar No lookup**: a collapsible section with a "Bul" button. Either field works alone. If the decision is not in the index, the government sites are asked for it.
+- **Local first**: results come from the app's own index. The government sites are searched only when the index has nothing for the query, or when the user clicks "Canlı kaynaklarda da ara".
+- **"Canlı kaynaklarda da ara"**: shown above the results and on the empty state whenever there is query text. It repeats the search and also asks the court sites, which takes several seconds; what they return is stored and listed first.
+- **Progress**: a plain "Aranıyor…" for a local search; a two-step progress box only while the live sites are being searched.
+- **Result notices**:
+  - the result count, shown as "200+ sonuç" when more match than are returned;
+  - "court sites were also searched" when a live search ran;
+  - "no document contains all the words; closest matches shown";
+  - "more matches exist; narrow with filters".
+- **Paging**: 20 results per page with Önceki / Sonraki, up to 200 results per query (500 when browsing with no query).
 - **Duplicate collapsing**: a "+N benzer karar" badge on the card.
 - **Result card**: type badge, source, chamber, date, E./K. numbers, and a snippet centred on the query. Clicking opens the detail page.
-- **Empty state** message.
-- **Result cap**: 20 results, with no pagination in the UI.
+- **Empty state**: a message, and whether the live sites were already searched.
+- **Error state**: a message when the server cannot be reached or the session has expired.
 - **Source freshness line** under the filters: when each court source was last updated, or "henüz güncellenmedi".
 
 ## 4. Mevzuat Arama (`/mevzuat`)
 
-- Same search, progress box, notices and sort toggle as Karar Arama, restricted to legislation.
+- Same search, matching, notices, paging, sort toggle and "Canlı kaynaklarda da ara" as Karar Arama, restricted to legislation.
 - Norm-type filter (Kanunlar, Yönetmelikler, …) populated from indexed data.
 - Source freshness line, as on Karar Arama.
 
@@ -66,7 +76,7 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 
 - **New chat**: a session is created on the first message and titled from the first 60 characters of the question.
 - **Session history sidebar**: lists sessions, switches between them, and reloads saved messages and citations.
-- **Streaming answer**: a retrieval progress box, then the sources, then tokens with a blinking cursor. Input is disabled while streaming.
+- **Streaming answer**: a retrieval progress box, then the sources, then tokens with a blinking cursor. Input is disabled while streaming. Sources come from the app's own index; the government sites are searched only when the index has nothing for the question.
 - **Response mode** selector per question: Sade dil / Hukukçu modu, defaulting to the user setting.
 - **Citation chips**: expand to show source, reference and snippet, with a "Kaynağın tamamını görüntüle" link.
 - **Document-scoped chat**: answers only from that document, with a banner.
@@ -140,6 +150,7 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 - **Validation messages**: missing or reversed dates, and an end date in the future.
 - **Job history**: status, units done out of total, progress note, counts (new, already present, updated, failed), who started it or "otomatik", and the error log. Refreshes every 4 seconds while a job is pending or running.
 - **Pause, resume and cancel** on each unfinished job. Cancel asks for confirmation. A resumed crawl continues from the page it stopped at.
+- **Missed searches**: in keyword mode, a link adds the queries users searched for and did not find to the keyword box. Starting the crawl removes them from that list.
 - **Automatic behaviour**: a crawl pauses itself after five listing failures in a row, and every source is re-crawled nightly at 03:00 when the scheduler is running.
 
 ### LLM Ayarları tab (`/admin/llm`)
@@ -180,7 +191,9 @@ Source: [extension/](../extension/)
 - **Vekalet calculator** with custom brackets.
 - **Reference and health endpoints**: `GET /health/`, `/jurisdictions/countries/`, `/jurisdictions/sources/`, `/uyap/case-files/`.
 - **Data isolation**: matters, links, folders, library items, deadlines, chat sessions, devices and case files are all filtered to the owner. A write that refers to another user's object (a chat scoped to their matter, a deadline on their matter, an item in their folder) is rejected with 400. Covered by `backend/tests/test_isolation.py`.
-- **Search switches**: `LIVE_SEARCH_ENABLED=false` and `EMBEDDINGS_ENABLED=false` in the environment turn off live government-site search and the embedding rerank; search and chat then use the local index in keyword order.
+- **Search switches**: `LIVE_SEARCH_ENABLED=false` and `EMBEDDINGS_ENABLED=false` in the environment turn off live government-site search and the semantic leg; search and chat then use the local full-text index alone. `SEARCH_MIN_LOCAL_RESULTS` sets how few local results trigger an automatic live search (default 1).
+- **Search API parameters**: `live=true` forces a live search; `page` selects a page of the stream endpoint. Responses carry `fallback`, `live_search`, `semantic` and `more_available`.
+- **Missed searches**: `GET /ingestion/crawl-jobs/missed_searches/` (staff only) lists queries the index had nothing for.
 - **Coverage**: `GET /ingestion/coverage/` (staff only), the data behind the coverage table.
 - **Crawl control**: `POST /ingestion/crawl-jobs/<id>/pause/`, `/resume/`, `/cancel/` (staff only; 409 when the job is not in a state the action applies to).
 - **Management commands**: `seed_sample_data`, `seed_practice_data`, `seed_demo_uyap_data --email`, `backfill_normalized_text`.

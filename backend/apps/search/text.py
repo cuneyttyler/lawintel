@@ -61,13 +61,66 @@ def compute_content_hash(text: str) -> str:
 _STOPWORDS = {
     've', 'veya', 'ile', 'bir', 'bu', 'su', 'de', 'da', 'ki', 'mi', 'mu',
     'ne', 'olur', 'olursa', 'icin', 'gibi', 'gore', 'olan', 'olarak', 'kadar', 'ise',
-    'ya', 'yani', 'nasil', 'neden', 'nicin', 'hangi', 'var', 'yok', 'the', 'and', 'or', 'is', 'a', 'an',
+    'ya', 'yani', 'nasil', 'neden', 'nicin', 'hangi', 'var', 'yok',
 }
+# No English stopwords: folded, "is" is the Turkish word "iş" (work), which
+# is about as far from noise as a legal query term gets.
 
 
 def extract_keywords(query: str) -> list[str]:
     words = re.findall(r'\w+', normalize_turkish(query), flags=re.UNICODE)
     return [w for w in words if len(w) >= 3 and w not in _STOPWORDS]
+
+
+_NON_LEXEME_RE = re.compile(r'[^0-9a-z]')
+_MAX_QUERY_TERMS = 12
+
+# Common Turkish inflectional endings, already diacritic-folded (so "sı",
+# "si", "su", "sü" are all "si"/"su"), longest first. Plural, possessive
+# and the genitive/accusative/dative/locative/ablative case endings.
+_SUFFIXES = (
+    'lerinin', 'larinin', 'lerinde', 'larinda', 'lerinden', 'larindan',
+    'lerin', 'larin', 'leri', 'lari', 'sinin', 'sunun', 'sinde', 'sunda', 'sinden', 'sundan',
+    'nin', 'nun', 'den', 'dan', 'ten', 'tan', 'ler', 'lar', 'yi', 'yu', 'ye', 'ya',
+    'si', 'su', 'in', 'un', 'de', 'da', 'te', 'ta', 'i', 'u', 'e', 'a',
+)
+_MIN_ROOT = 4
+
+
+def root_of(folded: str) -> str:
+    """A crude root for prefix matching: the folded word with one common
+    inflectional ending removed, as long as at least four letters remain.
+    PostgreSQL's Turkish stemmer is not consistent enough on its own —
+    "sözleşmelerin" stems to "sözleşme" but "sözleşmesi" to "sözleşmes" —
+    so a query for one would miss the other. Matching words that *start
+    with* this root covers both. It over-matches a little ("vergi" also
+    finds "vergilendirme"); ranking, not matching, is what orders results.
+    Numbers are returned unchanged."""
+    if folded.isdigit():
+        return folded
+    for suffix in _SUFFIXES:
+        if folded.endswith(suffix) and len(folded) - len(suffix) >= _MIN_ROOT:
+            return folded[: -len(suffix)]
+    return folded
+
+
+def query_terms(query: str) -> list[tuple[str, str]]:
+    """The words of a query that are worth searching for, as (as typed,
+    folded) pairs: stopwords and one-letter words dropped, duplicates
+    removed, capped so a pasted paragraph does not become a hundred-term
+    query. The folded form contains only [0-9a-z], which also makes it safe
+    to place inside a tsquery."""
+    terms: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for raw in re.findall(r'\w+', query, flags=re.UNICODE):
+        folded = _NON_LEXEME_RE.sub('', normalize_turkish(raw))
+        if len(folded) < 2 or folded in _STOPWORDS or folded in seen:
+            continue
+        seen.add(folded)
+        terms.append((raw, folded))
+        if len(terms) >= _MAX_QUERY_TERMS:
+            break
+    return terms
 
 
 def keyword_score(text: str, keywords: list[str]) -> int:

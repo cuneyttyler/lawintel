@@ -1,4 +1,5 @@
 from django.db.models import Count, Max, Min, Q
+from django.utils import timezone
 from rest_framework import mixins, permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -7,6 +8,8 @@ from rest_framework.views import APIView
 from apps.documents.models import Document
 from apps.jurisdictions.models import Source
 from apps.search.adapters import ADAPTER_REGISTRY
+from apps.search.models import SearchMiss
+from apps.search.text import normalize_turkish
 
 from . import crawler
 from .models import CrawlJob
@@ -32,6 +35,11 @@ class CrawlJobViewSet(
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         job = serializer.save(requested_by=request.user)
+        if job.seed_keywords:
+            # These misses are now being acted on; drop them from the list.
+            SearchMiss.objects.filter(
+                normalized_query__in=[' '.join(normalize_turkish(k).split()) for k in job.seed_keywords],
+            ).update(crawled_at=timezone.now())
         crawler.start_job(job)
         # Re-serialize with the full (read) serializer so the frontend gets
         # status/timestamps back immediately, not just what it submitted.
@@ -59,6 +67,16 @@ class CrawlJobViewSet(
     @action(detail=False, methods=['get'])
     def default_keywords(self, request):
         return Response({'keywords': crawler.DEFAULT_SEED_KEYWORDS})
+
+    @action(detail=False, methods=['get'])
+    def missed_searches(self, request):
+        """Queries users ran that our index had nothing for and that no
+        keyword crawl has been started for yet, most frequent first — the
+        natural seed list for the next keyword crawl."""
+        misses = SearchMiss.objects.filter(crawled_at__isnull=True)[:100]
+        return Response({'searches': [
+            {'query': m.query, 'count': m.count, 'last_seen': m.last_seen} for m in misses
+        ]})
 
 
 class CoverageView(APIView):

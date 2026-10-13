@@ -17,3 +17,6 @@ PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']
 # No test should depend on a real provider key being present in the
 # developer's .env.
 ANTHROPIC_API_KEY = ''
+
+# Nothing cached between tests: each one builds its own data.
+CACHES = {'default': {'BACKEND': 'django.core.cache.backends.dummy.DummyCache'}}

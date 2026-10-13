@@ -7,11 +7,12 @@ from .factories import UserFactory
 @pytest.fixture(autouse=True)
 def no_external_calls(monkeypatch):
     """No test reaches a government site or loads the embedding model unless
-    it asks to. Search and chat would otherwise do both on any query: the
-    live leg is replaced with "found nothing" and the rerank with "leave the
-    order alone". Tests about those two steps patch them again themselves."""
+    it asks to. Search and chat would otherwise do both: the live leg is
+    replaced with "found nothing" and the query embedding with "not
+    available", which leaves search running on its lexical leg. Tests about
+    the live or semantic legs patch these again themselves."""
     monkeypatch.setattr('apps.search.retrieval.live_search_and_ingest', lambda *a, **kw: [])
-    monkeypatch.setattr('apps.search.retrieval.deep_search_rerank', lambda query, documents: documents)
+    monkeypatch.setattr('apps.search.embeddings.embed_query_within', lambda *a, **kw: None)
     monkeypatch.setattr('apps.search.embeddings.embed_batch_isolated', lambda *a, **kw: None)
 
 

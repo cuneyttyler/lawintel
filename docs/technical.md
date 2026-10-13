@@ -160,25 +160,60 @@ The crawler does not embed. `apps.search.tasks.embed_pending_documents` runs eve
 
 `Document.search_vector` is a stored generated column: title and body under PostgreSQL's `turkish` configuration, plus the diacritic-folded text under `simple`, with a GIN index. `Document.save()` derives the folded text and the duplicate hash on every save. Search does not use this column yet; Phase 3 moves it over.
 
-## 7. Hybrid search & RAG retrieval — ✅ implemented (`apps/search/retrieval.py`)
+## 7. Search and retrieval — ✅ rewritten 2026-10 (development-plan-v2.md Phase 3)
 
-```python
-def retrieve(query, *, country=None, limit=8) -> list[Document]:
-    own = own_index_search(query, country=country, limit=limit)   # ORM icontains + keyword-overlap ranking
-    if len(own) >= _OWN_SUFFICIENT_THRESHOLD:   # = 3 — skip the slow external leg when local is already enough
-        return own
-    live = live_search_and_ingest(query, country=country, limit=limit)
-    return rank_by_keywords(own + live, extract_keywords(query))[:limit]
-```
+Code: `apps/search/retrieval.py`, `apps/search/text.py`, `apps/documents/views.py`.
 
-- **Own-index leg:** fast (single-digit ms), keyword-overlap ranked — a real but honestly naive stand-in for BM25/vector search (§13).
-- **Live leg — real concurrency, not a for-loop:** all four adapters are queried in a `ThreadPoolExecutor`, bounded to a 10s wall-clock budget (`concurrent.futures.wait(..., timeout=...)`); stragglers are abandoned, not awaited. A second phase fetches full text for a **round-robin-interleaved, budget-capped** (6) subset of candidates — round-robin so one chatty source doesn't crowd out the others, capped so a query that matches thousands of documents doesn't try to fetch all of them. Measured: first version was ~60s sequential; concurrent + capped brought a cold query down to ~6–20s depending on how many sources need a live fetch. Still not fast — real latency, shown to the user via the SSE `retrieving` state (§8) rather than hidden.
-- **AND-vs-OR search relevance (documents endpoint specifically):** the search API tries an AND-across-terms match first; only trusts it if it clears a small threshold (3) rather than any single incidental match, otherwise augments with OR-ranked own-index results plus the live leg, merged and re-ranked together. (Learned the hard way: a bare `.exists()` check meant one unrelated document sharing one common word could silently block the entire fallback+live path from ever running.)
-- **Self-healing freshness:** any live hit becomes a real `Document` row via `_ingest_live_result()` — get-or-create by `(source, external_id)`, so repeat queries never re-fetch.
+### Local first
 
-### Answer generation — ✅ streaming (`apps/rag/services.py` + `views.py`)
+Every query is answered from our own index. The government sites are searched live only when:
 
-`stream_answer()` yields `{'type': 'retrieving'}` → `{'type': 'sources', citations, grounded}` → `{'type': 'token', text}`* → `{'type': 'done', full_text, citations, grounded}`, forwarded to the client as SSE by `ChatAskStreamView` (`StreamingHttpResponse`, `text/event-stream`). `max_tokens=4096`; if Claude's `stop_reason` is `max_tokens`, an honest truncation note is appended rather than the answer silently cutting off (a real bug this had, now fixed).
+- the local index returns fewer results than `SEARCH_MIN_LOCAL_RESULTS` (default 1, so "nothing found");
+- the request carries `live=true` (the "Canlı kaynaklarda da ara" button);
+- an esas/karar number lookup with no query text finds nothing locally.
+
+Until October 2026 the live leg ran on every query, which added 6 to 20 seconds, because the index was too thin to trust. Whatever a live search finds is stored, so the same query is local next time. A query that found nothing locally is recorded in `SearchMiss`, and the admin crawler screen can add those queries to a keyword crawl.
+
+### The two local legs
+
+- **Lexical**: PostgreSQL full-text search over `Document.search_vector`. Each query word matches either its Turkish stem or any word beginning with the root of its diacritic-folded form. The second half exists because PostgreSQL's Turkish stemmer is inconsistent ("sözleşmelerin" stems to "sözleşme", "sözleşmesi" to "sözleşmes"), so stemming alone would miss inflected forms; `text.root_of` strips one common ending and the match is a prefix match on what is left. Documents containing every term rank above those containing some; within each group the order is `ts_rank_cd` with the title weighted above the body.
+- **Semantic**: nearest neighbours of the query's embedding in `Document.embedding` (pgvector, cosine distance), limited to neighbours within `SEARCH_SEMANTIC_MAX_DISTANCE`.
+
+The two ranked lists are combined by reciprocal rank fusion. A case number written in the query (`2021/7042`) puts the decision with that esas or karar number first.
+
+Special cases: a quoted query is an exact-phrase match with no semantic leg; `sort=newest` returns lexical matches in date order; no query text returns the filtered listing, newest first.
+
+### Bounds
+
+- At most `RESULT_WINDOW` (200) results per query, 20 per page.
+- Scoring reads each matching row's text vector, so only the `RANK_POOL` (1,000) most recent matches are scored. Result lists are loaded without the documents' text; the text is fetched only for the page being shown.
+- With no lexical match at all, semantic neighbours count as results only within `SEARCH_SEMANTIC_ONLY_MAX_DISTANCE`. Every query has nearest neighbours; that is not evidence we hold anything relevant.
+- The distance cutoffs (0.17 and 0.16) were set from a 112-document sample: relevant legal questions had a best match at 0.09 to 0.14, unrelated ones at 0.20 to 0.21. Re-tune them against the Phase 4 benchmark.
+- The query embedding has a 4-second deadline. On a cold start the model is still loading (about 18 seconds on the development machine); searches in that window run on the lexical leg alone, and the worker is kept so the load is not restarted.
+
+### Response
+
+`GET /documents/` (paginated JSON) and `GET /documents/search-stream/` (SSE) run the same function. The stream emits a `progress` event per stage that actually runs (`db`, then `live` only if the live sites are consulted) and one `results` event with `results`, `count`, `page`, `num_pages` and four flags: `fallback` (no document has every term), `live_search`, `semantic`, `more_available`.
+
+### Latency
+
+Measured only on a synthetic set of 3,100 documents (`backend/scripts/perf_search.py`: the development database's documents copied twenty times, with random vectors as embeddings), on the development machine's container storage, which is slow:
+
+| Query | Result |
+|---|---|
+| One common word, several words, or a full question | 140 to 210 ms |
+| Exact phrase | about 20 ms |
+| Listing with filters and no query | about 20 ms |
+| Esas number lookup | about 2 ms |
+| Semantic leg alone (vector lookup, model excluded) | 6 to 10 ms |
+
+Nearly all of the 140 to 210 ms is relevance scoring, which reads the text vector of every document in the pool (about 0.15 ms each) and is capped by `RANK_POOL` at 1,000 documents whatever the corpus size. What grows with the corpus is choosing that pool, and that has not been measured: a larger build was attempted and abandoned because the container's disk took minutes to create a database. The first version of this code scored up to 3,000 documents and evaluated an extra text match on every matching row; the measurement showed 220 to 730 ms on this same small set, and the code was restructured as a result.
+
+The honest summary: nothing here shows the one-second target is met on a million documents, and nothing suggests it cannot be. It has to be measured on the real corpus, on production-class storage.
+
+### Answer generation
+
+Unchanged in this phase: `apps/rag/services.py` streams `retrieving` → `sources` → `token`* → `done`. Its retrieval (`retrieve_with_progress`) now follows the same local-first rule. Phase 4 rebuilds the rest.
 
 ## 8. Frontend (Vue) — ✅ built
 

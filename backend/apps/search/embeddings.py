@@ -81,6 +81,32 @@ def _get_pool() -> concurrent.futures.ProcessPoolExecutor:
         return _pool
 
 
+def embed_query_within(text: str, timeout: float) -> list[float] | None:
+    """The query's embedding, or None if it is not available within
+    `timeout` seconds. Unlike embed_batch_isolated, running out of time does
+    not discard the worker: on a cold start the model is still loading, and
+    throwing the worker away would restart that load on every search. The
+    search that timed out runs without its semantic leg; a later one finds
+    the worker warm."""
+    from django.conf import settings
+
+    if not settings.EMBEDDINGS_ENABLED:
+        return None
+
+    global _pool
+    pool = _get_pool()
+    try:
+        future = pool.submit(_embed_worker, [(text, 'query')])
+        return future.result(timeout=timeout)[0]
+    except concurrent.futures.TimeoutError:
+        return None
+    except Exception:
+        with _pool_lock:
+            if pool is _pool:
+                _pool = None
+        return None
+
+
 def embed_batch_isolated(items: list[tuple[str, str]], *, timeout: float = 120.0) -> list[list[float]] | None:
     """Same as calling embed_query/embed_passage per item, but run in an
     isolated worker process instead of in-process. This exists because of

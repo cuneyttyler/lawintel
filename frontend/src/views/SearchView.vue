@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
 
-import { listChambers, streamSearch, type SearchStage } from '@/api/documents'
+import { listChambers } from '@/api/documents'
 import { listSources } from '@/api/jurisdictions'
-import type { DocumentListItem, Source } from '@/api/types'
-import DocumentCard from '@/components/DocumentCard.vue'
-import SearchProgressSteps from '@/components/SearchProgressSteps.vue'
+import type { Source } from '@/api/types'
+import SearchResults from '@/components/SearchResults.vue'
 import SourceFreshness from '@/components/SourceFreshness.vue'
+import { useDocumentSearch } from '@/composables/useDocumentSearch'
 
 // Karar Arama only (product.md §14.3 feedback #6) — mevzuat has its own
 // view (MevzuatSearchView.vue) so this never mixes doc_type=legislation in.
@@ -21,13 +21,18 @@ const sort = ref<'relevance' | 'newest'>('relevance')
 
 const sources = ref<Source[]>([])
 const chambers = ref<string[]>([])
-const results = ref<DocumentListItem[]>([])
-const count = ref(0)
-const loading = ref(false)
-const searched = ref(false)
-const fallback = ref(false)
-const deepSearchRan = ref(false)
-const activeStage = ref<SearchStage | null>(null)
+
+const { outcome, loading, searched, stage, error, search, goToPage, searchLive } = useDocumentSearch(() => ({
+  q: query.value || undefined,
+  doc_type: 'decision',
+  source: sourceKey.value || undefined,
+  chamber: chamber.value || undefined,
+  date_from: dateFrom.value || undefined,
+  date_to: dateTo.value || undefined,
+  esas_no: esasNo.value || undefined,
+  karar_no: kararNo.value || undefined,
+  sort: sort.value,
+}))
 
 async function loadSources() {
   try {
@@ -45,44 +50,21 @@ async function loadChambers() {
   }
 }
 
-async function runSearch() {
-  loading.value = true
-  searched.value = true
-  activeStage.value = null
-  await streamSearch(
-    {
-      q: query.value || undefined,
-      doc_type: 'decision',
-      source: sourceKey.value || undefined,
-      chamber: chamber.value || undefined,
-      date_from: dateFrom.value || undefined,
-      date_to: dateTo.value || undefined,
-      esas_no: esasNo.value || undefined,
-      karar_no: kararNo.value || undefined,
-      sort: sort.value,
-    },
-    {
-      onProgress(stage) {
-        activeStage.value = stage
-      },
-      onResults(docs, total, fb, deep) {
-        results.value = docs
-        count.value = total
-        fallback.value = fb
-        deepSearchRan.value = deep
-      },
-    },
-  )
-  loading.value = false
-  activeStage.value = null
+async function onPage(page: number) {
+  await goToPage(page)
+  window.scrollTo({ top: 0 })
 }
 
-watch(sourceKey, loadChambers)
+// A chamber belongs to one court: changing the court clears it.
+watch(sourceKey, () => {
+  chamber.value = ''
+  loadChambers()
+})
 
 onMounted(() => {
   loadSources()
   loadChambers()
-  runSearch()
+  search()
 })
 </script>
 
@@ -90,16 +72,18 @@ onMounted(() => {
   <div class="mx-auto max-w-4xl px-6 py-8">
     <h1 class="mb-1 text-2xl font-semibold">Karar Arama</h1>
     <p class="mb-6 text-sm" style="color: var(--color-text-muted)">
-      Yargıtay, Danıştay ve Anayasa Mahkemesi kararları içinde arama yapın. Tam ifade araması için
-      sorgunuzu tırnak içine alın: <code>"kira bedeli"</code>
+      Yargıtay, Danıştay, bölge adliye mahkemeleri ve Anayasa Mahkemesi kararları içinde arama yapın. Uyuşmazlığı
+      kendi cümlelerinizle de yazabilirsiniz. Tam ifade araması için sorgunuzu tırnak içine alın:
+      <code>"kira bedeli"</code>
     </p>
 
-    <form class="mb-6 space-y-3" @submit.prevent="runSearch">
+    <form class="mb-6 space-y-3" @submit.prevent="search">
       <div class="flex gap-2">
         <input
           v-model="query"
           type="search"
           placeholder="Karar içinde ara…"
+          aria-label="Karar içinde ara"
           class="flex-1 rounded-lg border px-4 py-2.5 outline-none focus:ring-2"
           style="border-color: var(--color-border); background: var(--color-surface)"
         />
@@ -117,7 +101,7 @@ onMounted(() => {
           v-model="sourceKey"
           class="rounded-lg border px-3 py-1.5"
           style="border-color: var(--color-border); background: var(--color-surface)"
-          @change="runSearch"
+          @change="search"
         >
           <option value="">Tüm mahkemeler</option>
           <option v-for="s in sources" :key="s.key" :value="s.key">{{ s.name }}</option>
@@ -126,7 +110,7 @@ onMounted(() => {
           v-model="chamber"
           class="rounded-lg border px-3 py-1.5"
           style="border-color: var(--color-border); background: var(--color-surface)"
-          @change="runSearch"
+          @change="search"
         >
           <option value="">Tüm daireler</option>
           <option v-for="c in chambers" :key="c" :value="c">{{ c }}</option>
@@ -136,7 +120,7 @@ onMounted(() => {
           type="date"
           class="rounded-lg border px-3 py-1.5"
           style="border-color: var(--color-border); background: var(--color-surface)"
-          @change="runSearch"
+          @change="search"
         />
         <span style="color: var(--color-text-muted)">–</span>
         <input
@@ -144,7 +128,7 @@ onMounted(() => {
           type="date"
           class="rounded-lg border px-3 py-1.5"
           style="border-color: var(--color-border); background: var(--color-surface)"
-          @change="runSearch"
+          @change="search"
         />
         <div class="ml-auto flex overflow-hidden rounded-lg border" style="border-color: var(--color-border)">
           <button
@@ -153,7 +137,7 @@ onMounted(() => {
             :style="sort === 'relevance'
               ? 'background: var(--color-primary); color: var(--color-primary-contrast)'
               : 'background: var(--color-surface)'"
-            @click="sort = 'relevance'; runSearch()"
+            @click="sort = 'relevance'; search()"
           >
             En alakalı
           </button>
@@ -163,7 +147,7 @@ onMounted(() => {
             :style="sort === 'newest'
               ? 'background: var(--color-primary); color: var(--color-primary-contrast)'
               : 'background: var(--color-surface)'"
-            @click="sort = 'newest'; runSearch()"
+            @click="sort = 'newest'; search()"
           >
             En yeni
           </button>
@@ -193,7 +177,7 @@ onMounted(() => {
             type="button"
             class="rounded-lg border px-3 py-1.5"
             style="border-color: var(--color-border); background: var(--color-surface)"
-            @click="runSearch"
+            @click="search"
           >
             Bul
           </button>
@@ -202,27 +186,15 @@ onMounted(() => {
       <SourceFreshness source-type="court_decision" />
     </form>
 
-    <SearchProgressSteps v-if="loading" :active-stage="activeStage" class="mb-4" />
-    <div v-if="!loading && searched && results.length === 0" class="py-10 text-center" style="color: var(--color-text-muted)">
-      Sonuç bulunamadı. Farklı bir arama terimi deneyin veya AI Sohbet ile sorunuzu doğal dilde sorun.
-    </div>
-    <div v-else-if="!loading" class="space-y-3">
-      <p v-if="searched" class="text-xs" style="color: var(--color-text-muted)">{{ count }} sonuç</p>
-      <div
-        v-if="deepSearchRan"
-        class="rounded-lg border px-3 py-2 text-xs"
-        style="border-color: var(--color-border); background: var(--color-bg); color: var(--color-text-muted)"
-      >
-        Sonuçlar canlı kaynak taramasıyla genişletildi ve alaka düzeyine göre yeniden sıralandı.
-      </div>
-      <div
-        v-if="fallback"
-        class="rounded-lg border px-3 py-2 text-xs"
-        style="border-color: var(--color-border); background: var(--color-bg); color: var(--color-text-muted)"
-      >
-        Sorgunuzla birebir eşleşen sonuç yok — aşağıdakiler en yakın eşleşmelerdir, alaka düzeyine göre sıralanmıştır.
-      </div>
-      <DocumentCard v-for="doc in results" :key="doc.id" :doc="doc" />
-    </div>
+    <SearchResults
+      :outcome="outcome"
+      :loading="loading"
+      :searched="searched"
+      :stage="stage"
+      :error="error"
+      :can-search-live="!!query"
+      @page="onPage"
+      @live="searchLive"
+    />
   </div>
 </template>

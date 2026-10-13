@@ -54,7 +54,7 @@ def test_browse_without_a_query_lists_everything_newest_first(auth_client):
     response = auth_client.get(DOCS)
     assert _titles(response) == ['yeni', 'eski']
     body = response.json()
-    assert (body['count'], body['fallback'], body['deep_search']) == (2, False, False)
+    assert (body['count'], body['fallback'], body['live_search'], body['semantic']) == (2, False, False, False)
 
 
 def test_filter_by_document_type(auth_client, mevzuat):
@@ -143,15 +143,10 @@ def test_query_respects_filters(auth_client, danistay):
     assert _titles(auth_client.get(DOCS, {'q': 'kira', 'source': 'tr-danistay'})) == ['danıştay']
 
 
-def test_fallback_flag_reports_too_few_exact_matches(auth_client):
+def test_fallback_flag_reports_that_no_document_has_every_term(auth_client):
     DocumentFactory(full_text='kira sözleşmesi feshi')
-    few = auth_client.get(DOCS, {'q': 'kira'}).json()
-    assert few['fallback'] is True
-
-    for _ in range(3):
-        DocumentFactory(full_text='kira sözleşmesi feshi')
-    enough = auth_client.get(DOCS, {'q': 'kira'}).json()
-    assert enough['fallback'] is False
+    assert auth_client.get(DOCS, {'q': 'kira'}).json()['fallback'] is False
+    assert auth_client.get(DOCS, {'q': 'kira kamulaştırma'}).json()['fallback'] is True
 
 
 def test_query_with_no_match_returns_nothing(auth_client):
@@ -167,17 +162,11 @@ def test_live_results_are_merged_into_the_response(auth_client, monkeypatch):
     assert sorted(_titles(auth_client.get(DOCS, {'q': 'kira'}))) == ['canlı kaynaktan', 'yerel']
 
 
-def test_newest_sort_orders_by_date_and_skips_the_rerank(auth_client):
+def test_newest_sort_orders_by_date_not_relevance(auth_client):
     DocumentFactory(title='eski', full_text='kira kira kira', decision_date=date(2019, 1, 1))
     DocumentFactory(title='yeni', full_text='kira', decision_date=date(2025, 1, 1))
-    response = auth_client.get(DOCS, {'q': 'kira', 'sort': 'newest'})
-    assert _titles(response) == ['yeni', 'eski']
-    assert response.json()['deep_search'] is False
-
-
-def test_relevance_sort_reports_the_rerank(auth_client):
-    DocumentFactory(full_text='kira')
-    assert auth_client.get(DOCS, {'q': 'kira'}).json()['deep_search'] is True
+    assert _titles(auth_client.get(DOCS, {'q': 'kira', 'sort': 'newest'})) == ['yeni', 'eski']
+    assert _titles(auth_client.get(DOCS, {'q': 'kira'})) == ['eski', 'yeni']
 
 
 # --- duplicates and snippets -------------------------------------------------
@@ -272,14 +261,16 @@ def _events(response):
     return [json.loads(frame[len('data: '):]) for frame in body.strip().split('\n\n')]
 
 
-def test_stream_reports_each_stage_then_the_results(auth_client):
+def test_stream_reports_the_stages_that_ran_then_the_results(auth_client):
     DocumentFactory(title='Kira', full_text='kira sözleşmesi')
     events = _events(auth_client.get(f'{DOCS}search-stream/', {'q': 'kira', 'doc_type': 'decision'}))
 
-    assert [e.get('stage') for e in events if e['type'] == 'progress'] == ['db', 'live', 'rerank']
+    assert [e.get('stage') for e in events if e['type'] == 'progress'] == ['db']
     final = events[-1]
     assert final['type'] == 'results'
-    assert (final['count'], final['fallback'], final['deep_search']) == (1, True, True)
+    assert (final['count'], final['page'], final['num_pages'], final['page_size']) == (1, 1, 1, 20)
+    assert (final['fallback'], final['live_search'], final['semantic'], final['more_available']) == (
+        False, False, False, False)
     assert final['results'][0]['title'] == 'Kira'
 
 
@@ -300,11 +291,11 @@ def test_stream_applies_the_same_filters_as_plain_search(auth_client, danistay):
     assert [r['id'] for r in streamed] == [r['id'] for r in plain]
 
 
-def test_stream_caps_results_at_twenty_but_reports_the_full_count(auth_client):
+def test_stream_returns_a_page_and_reports_the_full_count(auth_client):
     for i in range(23):
         DocumentFactory(full_text=f'farklı metin {"x" * i}')
     final = _events(auth_client.get(f'{DOCS}search-stream/'))[-1]
-    assert (final['count'], len(final['results'])) == (23, 20)
+    assert (final['count'], len(final['results']), final['num_pages']) == (23, 20, 2)
 
 
 def test_live_hits_are_not_duplicated_when_already_indexed(auth_client, monkeypatch):

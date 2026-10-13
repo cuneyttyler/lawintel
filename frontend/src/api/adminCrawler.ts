@@ -67,6 +67,18 @@ export async function getDefaultKeywords() {
   return res.data.keywords
 }
 
+export interface MissedSearch {
+  query: string
+  count: number
+  last_seen: string
+}
+
+/** Queries users ran that the index had nothing for, most frequent first. */
+export async function getMissedSearches() {
+  const res = await client.get<{ searches: MissedSearch[] }>('/ingestion/crawl-jobs/missed_searches/')
+  return res.data.searches
+}
+
 export async function getCoverage() {
   const res = await client.get<Coverage>('/ingestion/coverage/')
   return res.data

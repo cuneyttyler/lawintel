@@ -1,28 +1,22 @@
-from datetime import date
-
+from django.core.cache import cache
 from django.db.models import QuerySet
 from apps.api.sse import sse_response
 from rest_framework import generics, permissions
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.search.retrieval import dedup_by_content_hash, search_pipeline
+from apps.search.retrieval import HEAVY_FIELDS, attach_text, dedup_by_content_hash, search_pipeline
 
 from .models import Document
 from .serializers import DocumentDetailSerializer, DocumentListSerializer
 
-AND_SUFFICIENT_THRESHOLD = 3
-
-
-def _sort_newest(items):
-    """`sort=newest` (product.md §14.3, lawyer feedback #1 — "en yeni" vs
-    "en alakalı"). Works on both a QuerySet (the precise AND/phrase/exact
-    paths) and a plain list (the ranked fallback path)."""
-    if isinstance(items, QuerySet):
-        return items.order_by('-decision_date', '-fetched_at')
-    return sorted(items, key=lambda d: (d.decision_date or date.min, d.fetched_at), reverse=True)
-
-
+PAGE_SIZE = 20
+# With no query text there is nothing to rank, only filters to apply; this
+# many of the newest matching documents can be paged through.
+BROWSE_WINDOW = 500
+# The filter dropdowns' option lists change only when a crawl adds a new
+# chamber or legislation type; a scan of the corpus per page load is waste.
+_OPTION_LIST_TTL = 600
 
 
 def _apply_filters(params):
@@ -71,47 +65,70 @@ def _apply_filters(params):
     return qs, country
 
 
+def _flag(params, name: str) -> bool:
+    return params.get(name, '').strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def run_search(params):
+    """The one search both endpoints run (product-v2.md §3). A generator:
+    ('progress', stage) for each stage that actually happens, then
+    ('result', {...}) with the final, de-duplicated document list and the
+    flags that tell the UI what kind of answer it is.
+
+    Local first. The live government sites are consulted only when the
+    local index has nothing, when the request says `live=true`, or when an
+    esas/karar number lookup finds nothing locally — see
+    apps.search.retrieval.search_pipeline.
+    """
+    qs, country = _apply_filters(params)
+    q = params.get('q', '').strip()
+    lookup_numbers = tuple(n for n in (params.get('esas_no', '').strip(), params.get('karar_no', '').strip()) if n)
+
+    result = None
+    for kind, payload in search_pipeline(
+        qs, q, country=country, sort=params.get('sort', 'relevance'), live=_flag(params, 'live'),
+        lookup_numbers=lookup_numbers, doc_type=params.get('doc_type', ''),
+    ):
+        if kind == 'progress':
+            yield ('progress', payload)
+        else:
+            result = payload
+
+    documents = result['documents']
+    if isinstance(documents, QuerySet):
+        # No query text: the filtered listing, newest first (the model's
+        # default ordering). Bounded before materializing — duplicate
+        # collapsing needs a real list.
+        documents = list(documents.defer(*HEAVY_FIELDS)[:BROWSE_WINDOW])
+        result['more_available'] = len(documents) >= BROWSE_WINDOW
+    result['documents'] = dedup_by_content_hash(documents)
+    yield ('result', result)
+
+
+def _flags(result: dict) -> dict:
+    return {key: result[key] for key in ('fallback', 'live_search', 'semantic', 'more_available')}
+
+
 class DocumentSearchView(generics.ListAPIView):
-    """Unified karar + mevzuat search (product.md §6).
+    """Karar + mevzuat search as ordinary paginated JSON.
 
-    Query matching: try AND-across-terms first (precise). If that yields
-    nothing — e.g. one word in a natural phrase doesn't literally appear
-    anywhere, like "güncellenmesi" in a corpus that only discusses "kira
-    sözleşmesi" — fall back to (a) OR-across-terms ranked by keyword overlap
-    over our own index, PLUS (b) a live query against the real Yargıtay/
-    Danıştay/mevzuat.gov.tr/AYM search APIs (apps/search/adapters.py),
-    merged and re-ranked together. `fallback: true` is returned so the
-    frontend can be honest with the user about which mode produced the
-    results — this is also what closes the freshness gap: any live hit gets
-    persisted to our own index on the way through (technical.md §7).
+    Query matching, in order of precedence:
+    - `esas_no` / `karar_no`: exact lookup, a filter rather than a search;
+    - `q` in double quotes: that exact phrase;
+    - any other `q`: full-text and semantic search fused into one ranking,
+      or, with `sort=newest`, full-text matches in date order.
 
-    `esas_no`/`karar_no` (exact match, product.md §14.3 feedback #5) are a
-    distinct, precise lookup path from `q` — for "I saw a citation to E.2021/
-    1234 K.2022/567 in an article, take me straight to it," not a ranked
-    search. `sort=newest` (feedback #1) overrides relevance ranking with
-    reverse-chronological order. Exact/near-verbatim duplicates are always
-    collapsed (feedback #2) via dedup_by_content_hash.
-
-    Standard pipeline for any real query (product.md §14, direct feedback):
-    keyword search against our own index AND all live source adapters
-    (Yargıtay/Danıştay/AYM/mevzuat.gov.tr) always runs — this used to
-    short-circuit once a few exact matches were found in our own index, but
-    with that index still far from comprehensive, a handful of local
-    matches wasn't evidence the best results were already found. The
-    resulting candidates are then reranked by embedding similarity against
-    the original query text ("filter the keyword results with an embedding
-    search," as specified) — this is what surfaces a semantically-relevant
-    passage that shares no exact words with the query, which keyword
-    matching structurally cannot. Skipped only when `sort=newest` (explicit
-    chronological order beats relevance ranking) or when there's no query
-    at all. `deep_search: true` reports whether the embedding rerank
-    actually ran, same honesty pattern as the existing `fallback` flag.
+    Flags returned alongside the page:
+    - `fallback`: no document contains every search term; the closest
+      matches are shown.
+    - `live_search`: the government sites were searched for this request.
+    - `semantic`: embedding similarity contributed to the ranking.
+    - `more_available`: more documents match than the result window holds.
     """
 
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = DocumentListSerializer
-    fallback_used = False
-    deep_search_used = False
+    search_flags: dict = {}
 
     def get_serializer_context(self):
         ctx = super().get_serializer_context()
@@ -119,81 +136,64 @@ class DocumentSearchView(generics.ListAPIView):
         return ctx
 
     def get_queryset(self):
-        params = self.request.query_params
-        qs, country = _apply_filters(params)
-        sort = params.get('sort', 'relevance')
-        q = params.get('q', '').strip()
-
-        result = {'documents': qs, 'fallback': False, 'deep_search': False}
-        for kind, payload in search_pipeline(qs, q, country=country, sort=sort, and_threshold=AND_SUFFICIENT_THRESHOLD):
+        result = None
+        for kind, payload in run_search(self.request.query_params):
             if kind == 'result':
                 result = payload
-        documents = result['documents']
-        self.fallback_used = result['fallback']
-        self.deep_search_used = result['deep_search']
+        self.search_flags = _flags(result)
+        return result['documents']
 
-        if sort == 'newest':
-            documents = _sort_newest(documents)
-        if isinstance(documents, QuerySet):
-            # Bounded before materializing — dedup needs a real list to
-            # compare content_hash across, but pulling an unbounded table
-            # into memory on every broad/unfiltered browse isn't reasonable
-            # as the crawler (§14.1) grows the index well past dev-scale.
-            documents = list(documents[:500])
-        return dedup_by_content_hash(documents)
+    def paginate_queryset(self, queryset):
+        page = super().paginate_queryset(queryset)
+        attach_text(page if page is not None else queryset)  # snippets need the text of this page only
+        return page
 
     def list(self, request, *args, **kwargs):
         response = super().list(request, *args, **kwargs)
-        response.data['fallback'] = self.fallback_used
-        response.data['deep_search'] = self.deep_search_used
+        response.data.update(self.search_flags)
         return response
 
 
 class DocumentSearchStreamView(APIView):
-    """SSE variant of DocumentSearchView (product.md §14 — a progress box
-    showing the real 3-step pipeline, not a fake timer): progress(db) ->
-    progress(live) -> progress(rerank) -> results. Same filters, same
-    search_pipeline, same ranking as the plain endpoint (_apply_filters is
-    shared) — this exists purely to surface real backend progress to the
-    UI as it happens, not a different search.
+    """The same search over SSE, so the UI can show that the live sites are
+    being consulted while it happens: zero or more `progress` events
+    (`stage` is `db`, then `live` only if the live sites are searched),
+    then one `results` event carrying a page of results and the flags.
 
-    Trade-off: results are capped at PAGE_SIZE (20) with no `next` page —
-    streaming + DRF pagination don't compose cleanly, and a search result
-    set beyond the first page is rarely what a lawyer actually needs paged
-    through. The plain DocumentSearchView above still exists, unaffected,
-    for any consumer that does need real pagination."""
+    `page` (1-based) selects the page; `count` is the size of the whole
+    result set and `num_pages` how many pages it makes."""
 
     permission_classes = [permissions.IsAuthenticated]
-    RESULT_LIMIT = 20
 
     def get(self, request):
         params = request.query_params
-        qs, country = _apply_filters(params)
-        sort = params.get('sort', 'relevance')
-        q = params.get('q', '').strip()
+        try:
+            page = max(1, int(params.get('page', '1')))
+        except ValueError:
+            page = 1
 
         def event_stream():
-            result = {'documents': qs, 'fallback': False, 'deep_search': False}
-            for kind, payload in search_pipeline(qs, q, country=country, sort=sort, and_threshold=AND_SUFFICIENT_THRESHOLD):
+            result = None
+            for kind, payload in run_search(params):
                 if kind == 'progress':
                     yield {'type': 'progress', 'stage': payload}
                 else:
                     result = payload
 
             documents = result['documents']
-            if sort == 'newest':
-                documents = _sort_newest(documents)
-            if isinstance(documents, QuerySet):
-                documents = list(documents[:500])
-            documents = dedup_by_content_hash(documents)
-
-            serializer = DocumentListSerializer(documents[:self.RESULT_LIMIT], many=True, context={'query': q})
+            num_pages = max(1, -(-len(documents) // PAGE_SIZE))
+            current = min(page, num_pages)
+            window = documents[(current - 1) * PAGE_SIZE: current * PAGE_SIZE]
+            attach_text(window)
+            serializer = DocumentListSerializer(window, many=True, context={'query': params.get('q', '').strip()})
             yield {
                 'type': 'results',
                 'results': serializer.data,
                 'count': len(documents),
-                'fallback': result['fallback'],
-                'deep_search': result['deep_search'],
+                'page': current,
+                'page_size': PAGE_SIZE,
+                'num_pages': num_pages,
+                **_flags(result),
             }
 
         return sse_response(request, event_stream())
@@ -217,11 +217,17 @@ class ChamberListView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-        qs = Document.objects.exclude(court_chamber='').values_list('court_chamber', flat=True)
-        source_key = request.query_params.get('source')
-        if source_key:
-            qs = qs.filter(source__key=source_key)
-        chambers = sorted(set(qs))
+        source_key = request.query_params.get('source', '')
+        cache_key = f'documents:chambers:{source_key}'
+        chambers = cache.get(cache_key)
+        if chambers is None:
+            qs = Document.objects.exclude(court_chamber='')
+            if source_key:
+                qs = qs.filter(source__key=source_key)
+            # DISTINCT in the database: the corpus is far too large to pull
+            # every row's chamber into Python to de-duplicate.
+            chambers = sorted(qs.order_by().values_list('court_chamber', flat=True).distinct())
+            cache.set(cache_key, chambers, _OPTION_LIST_TTL)
         return Response({'chambers': chambers})
 
 
@@ -233,7 +239,12 @@ class NormTypeListView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
-        norm_types = sorted(set(
-            Document.objects.filter(doc_type='legislation').exclude(norm_type='').values_list('norm_type', flat=True)
-        ))
+        cache_key = 'documents:norm-types'
+        norm_types = cache.get(cache_key)
+        if norm_types is None:
+            norm_types = sorted(
+                Document.objects.filter(doc_type='legislation').exclude(norm_type='')
+                .order_by().values_list('norm_type', flat=True).distinct()
+            )
+            cache.set(cache_key, norm_types, _OPTION_LIST_TTL)
         return Response({'norm_types': norm_types})

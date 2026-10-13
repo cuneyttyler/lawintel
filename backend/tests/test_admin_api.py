@@ -8,6 +8,7 @@ from django.utils import timezone
 from apps.ingestion.models import CrawlJob
 from apps.rag.models import AIProviderConfig
 from apps.rag.providers import ProviderError
+from apps.search.models import SearchMiss
 
 from .factories import DocumentFactory, SourceFactory
 
@@ -174,6 +175,26 @@ def test_crawl_controls_are_staff_only(auth_client, action):
 def test_default_keywords(staff_client):
     keywords = staff_client.get(f'{JOBS}default_keywords/').json()['keywords']
     assert 'tazminat' in keywords and len(keywords) >= 20
+
+
+def test_missed_searches_feed_the_next_keyword_crawl(staff_client, started_jobs):
+    SearchMiss.objects.create(normalized_query='ecrimisil davasi', query='Ecrimisil Davası', count=7)
+    SearchMiss.objects.create(normalized_query='muris muvazaasi', query='muris muvazaası', count=3)
+    url = f'{JOBS}missed_searches/'
+
+    listed = staff_client.get(url).json()['searches']
+    assert [(m['query'], m['count']) for m in listed] == [('Ecrimisil Davası', 7), ('muris muvazaası', 3)]
+
+    staff_client.post(JOBS, {
+        'source': SourceFactory(key='tr-yargitay').id, 'mode': 'seed_keywords', 'seed_keywords': ['Ecrimisil  davası'],
+    }, format='json')
+
+    assert [m['query'] for m in staff_client.get(url).json()['searches']] == ['muris muvazaası']
+    assert SearchMiss.objects.get(normalized_query='ecrimisil davasi').crawled_at is not None
+
+
+def test_missed_searches_are_staff_only(auth_client):
+    assert auth_client.get(f'{JOBS}missed_searches/').status_code == 403
 
 
 # --- coverage ----------------------------------------------------------------
