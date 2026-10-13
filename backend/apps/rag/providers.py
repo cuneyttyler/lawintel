@@ -254,6 +254,17 @@ def _fake_stream_chat(api_key: str, model: str, system: str, messages: list[Mess
     on request: a question containing "uydur" gets an invented case number,
     one containing "hata" fails, one containing "liste" gets headings and lists."""
     last = messages[-1]['content']
+    # The one-shot prompts (summary, document analysis, draft section) are
+    # recognised by their instructions and answered in the format each asks for.
+    if 'KRONOLOJİ' in system:
+        yield 'ÖZET: Belgede bir alacak talebi anlatılmaktadır.\nKRONOLOJİ:\n- 14.03.2023: İhtarname gönderildi\n- 02.05.2023: Dava açıldı'
+        return
+    if 'UYUŞMAZLIK:' in system:
+        yield 'ÖZET: Deneme özeti: karar kira ilişkisine dairdir.\nUYUŞMAZLIK: Kira sözleşmesinden doğan uyuşmazlık.\nSONUÇ: Bozma'
+        return
+    if 'AÇIKLAMALAR bölümünü yaz' in system:
+        yield '1. Davalı, kira bedelini ödememiştir.\n2. Yargıtay 2019/4455 E. sayılı kararı da bu yöndedir.'
+        return
     question = last.rsplit('SORU: ', 1)[-1].rsplit('SON SORU: ', 1)[-1]
     if 'ARAMA SORGUSU' in last:
         yield question.split('\n')[0].strip()

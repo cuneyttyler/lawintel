@@ -56,7 +56,7 @@ onMounted(loadDevices)
 </script>
 
 <template>
-  <div class="mx-auto max-w-2xl px-6 py-8">
+  <div class="mx-auto max-w-2xl px-4 py-8 sm:px-6">
     <h1 class="mb-6 text-2xl font-semibold">Ayarlar</h1>
 
     <section class="mb-6 rounded-xl border p-5" style="border-color: var(--color-border); background: var(--color-surface)">

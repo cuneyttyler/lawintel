@@ -1,6 +1,11 @@
+from django.conf import settings
 from django.core.cache import cache
 from django.db.models import QuerySet
+from django.shortcuts import get_object_or_404
+from pgvector.django import CosineDistance
 from apps.api.sse import sse_response
+from apps.rag.providers import ProviderError
+from apps.rag.services import ERROR_MESSAGES
 from rest_framework import generics, permissions
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -9,6 +14,7 @@ from apps.search.retrieval import HEAVY_FIELDS, attach_text, dedup_by_content_ha
 
 from .models import Document
 from .serializers import DocumentDetailSerializer, DocumentListSerializer
+from .summaries import NoProviderConfigured, summarize
 
 PAGE_SIZE = 20
 # With no query text there is nothing to rank, only filters to apply; this
@@ -203,6 +209,59 @@ class DocumentDetailView(generics.RetrieveAPIView):
     permission_classes = [permissions.IsAuthenticated]
     serializer_class = DocumentDetailSerializer
     queryset = Document.objects.select_related('source').prefetch_related('articles', 'citations_out')
+
+
+def _summary_payload(document) -> dict:
+    return {
+        'summary': document.summary,
+        'dispute_subject': document.dispute_subject,
+        'outcome': document.outcome,
+        'summary_generated_at': document.summary_generated_at,
+        'summary_flags': document.summary_flags,
+    }
+
+
+class DocumentSummaryView(APIView):
+    """POST /documents/<id>/summary/ — the document's AI summary, generated
+    now if it does not have one yet (one model call per document, ever).
+    503 when no AI provider is configured or the provider fails."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, pk):
+        document = get_object_or_404(Document, pk=pk)
+        try:
+            summarize(document)
+        except NoProviderConfigured:
+            return Response({'detail': 'AI asistanı yapılandırılmamış; özet oluşturulamıyor.'}, status=503)
+        except ProviderError as exc:
+            return Response({'detail': ERROR_MESSAGES.get(exc.kind, ERROR_MESSAGES['unknown'])}, status=503)
+        return Response(_summary_payload(document))
+
+
+class DocumentSimilarView(APIView):
+    """GET /documents/<id>/similar/ — documents of the same type whose
+    embedding is close to this one's, nearest first. `available` is false
+    when this document has no embedding yet."""
+
+    permission_classes = [permissions.IsAuthenticated]
+    LIMIT = 8
+
+    def get(self, request, pk):
+        document = get_object_or_404(Document.objects.only('id', 'embedding', 'doc_type', 'content_hash'), pk=pk)
+        if document.embedding is None:
+            return Response({'available': False, 'results': []})
+        nearest = (
+            Document.objects.filter(embedding__isnull=False, doc_type=document.doc_type)
+            .exclude(pk=document.pk).exclude(content_hash=document.content_hash)
+            .select_related('source', 'source__country').defer(*HEAVY_FIELDS)
+            .annotate(distance=CosineDistance('embedding', document.embedding))
+            .order_by('distance')[:self.LIMIT * 3]
+        )
+        close = [d for d in nearest if d.distance <= settings.SIMILAR_DOCUMENTS_MAX_DISTANCE]
+        results = dedup_by_content_hash(close)[:self.LIMIT]
+        attach_text(results)
+        return Response({'available': True, 'results': DocumentListSerializer(results, many=True).data})
 
 
 class ChamberListView(APIView):

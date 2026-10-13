@@ -60,10 +60,21 @@ export interface CitationLinkOut {
   citation_text: string
 }
 
-export interface DocumentDetail extends DocumentListItem {
+/** A document's AI-written summary. `summary_generated_at` is null until one has been made. */
+export interface DocumentSummary {
+  summary: string
+  dispute_subject: string
+  outcome: string
+  summary_generated_at: string | null
+  /** References in the summary that were not found in the document itself. */
+  summary_flags: string[]
+}
+
+export interface DocumentDetail extends DocumentListItem, DocumentSummary {
   url: string
   full_text: string
-  summary: string
+  /** 'KESİNLEŞTİ' / 'KESİNLEŞMEDİ' where the source reports it, as of when the decision was fetched. */
+  finality: string
   fetched_at: string
   articles: LegislationArticle[]
   citations_out: CitationLinkOut[]
@@ -133,6 +144,7 @@ export interface ChatSession {
   title: string
   scope_document: string | null
   scope_matter: string | null
+  scope_upload: string | null
   created_at: string
   updated_at: string
 }
@@ -210,6 +222,48 @@ export interface Deadline {
   reminder_offsets: number[]
   status: DeadlineStatus
   created_at: string
+}
+
+/** One of the user's own uploaded documents. */
+export interface Upload {
+  id: string
+  title: string
+  original_name: string
+  size: number
+  matter: string | null
+  /** 'ok', 'empty' (no text layer, e.g. a scan) or 'failed' (could not be read). */
+  text_status: 'ok' | 'empty' | 'failed'
+  analyzed_at: string | null
+  created_at: string
+}
+
+export interface UploadDetail extends Upload {
+  full_text: string
+  summary: string
+  chronology: { date: string; event: string }[]
+}
+
+/** A petition being written. */
+export interface Draft {
+  id: string
+  title: string
+  matter: string | null
+  template: string | null
+  values: Record<string, string>
+  body: string
+  created_at: string
+  updated_at: string
+}
+
+export interface PrecedentSuggestion extends DocumentListItem {
+  /** How to cite this decision in a petition. */
+  citation_line: string
+}
+
+export interface DraftedSection {
+  text: string
+  verification: Verification
+  sources: { document_id: string; title: string; ref: string; source: string }[]
 }
 
 export interface PetitionTemplate {

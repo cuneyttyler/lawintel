@@ -5,6 +5,8 @@ from .views import (
     DocumentDetailView,
     DocumentSearchStreamView,
     DocumentSearchView,
+    DocumentSimilarView,
+    DocumentSummaryView,
     NormTypeListView,
 )
 
@@ -14,4 +16,6 @@ urlpatterns = [
     path('chambers/', ChamberListView.as_view(), name='document-chambers'),
     path('norm-types/', NormTypeListView.as_view(), name='document-norm-types'),
     path('<uuid:pk>/', DocumentDetailView.as_view(), name='document-detail'),
+    path('<uuid:pk>/summary/', DocumentSummaryView.as_view(), name='document-summary'),
+    path('<uuid:pk>/similar/', DocumentSimilarView.as_view(), name='document-similar'),
 ]

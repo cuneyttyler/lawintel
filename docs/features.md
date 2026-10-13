@@ -69,7 +69,11 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 ## 5. Document detail (`/karar/:id`)
 
 - Metadata header, full text, "Maddeler" list (legislation articles), and "Atıf Yapılan Kaynaklar" with links to cited documents.
-- **"Kütüphaneye ekle"**: changes to "✓ Kaydedildi". Saving a document that is already in the library succeeds and returns the existing item. A failed save shows "Kaydedilemedi — tekrar dene".
+- **"Kütüphaneye ekle"**: opens a small form for folder, note and tags; after saving, the button reads "✓ Kaydedildi". Saving a document that is already in the library succeeds and returns the existing item. A failed save shows "Kaydedilemedi — tekrar dene".
+- **"Dosyaya ekle"**: links the decision to one of the user's matters; it then appears under that matter's linked decisions.
+- **AI summary**: generated on request: a summary, the subject of the dispute and the outcome, marked as AI-generated. It is stored, so the next visitor sees it without waiting. References in the summary that could not be found in the text are listed as a warning. With no AI provider configured the button reports that.
+- **Benzer kararlar**: decisions closest in meaning to this one, when there are any close enough. Absent for documents without an embedding.
+- **Finality badge** on a decision when the source states whether it is final.
 - **"Bu belge hakkında soru sor"**: creates a chat scoped to that document and navigates to it.
 - **Cited passage**: opened from a chat source (`?p=start-end`), the page scrolls to that passage and highlights it.
 - **Back link**: "← Karar aramasına dön" on a decision, "← Mevzuat aramasına dön" on legislation.
@@ -105,7 +109,7 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 - **UYAP badge** on matters linked to a synced case file, and a hint text when there are none.
 - **Automatic matters**: a UYAP dosya synced for the first time appears as a matter titled with its court and dosya number, in the "Duruşma Bekleniyor" column.
 - **Matter detail**:
-  - stage badge, title and client;
+  - stage badge, title and client, with "Düzenle" to change title and client and "Dosyayı sil" (after confirmation; the UYAP dosya and library items are not deleted);
   - UYAP block when linked: dosya no, court, dosya type, last sync time, parties, hearings, procedural history (safahat) and synced documents, with "(metin yok)" beside a document whose text could not be read;
   - a control in that block to merge this matter into another of the user's matters that has no UYAP dosya: the dosya, tasks, linked decisions, chats and notes move there and this matter is deleted, after confirmation;
   - deadlines for this matter, with a "Tümünü gör" link;
@@ -116,10 +120,33 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 ## 8. Kütüphane (`/kutuphane`)
 
 - List of saved documents, with a "Tümü" view and a per-folder filter showing item counts.
-- Create folder (Enter or ✓).
+- Create folder (Enter or ✓), rename a folder, delete a folder.
+- Edit an item: folder, note and tags.
 - Remove an item ("Kaldır").
 - Note and tags are displayed when present.
 - Empty state message.
+
+## 8a. Belgelerim (`/belgelerim`, `/belgelerim/:id`)
+
+- **Upload** a PDF, Word (.docx), UDF or text file, up to 15 MB. Any other type, an oversized file or an unreadable one is refused with the reason.
+- The list shows each upload and whether its text could be read. A scanned PDF with no text layer is accepted and marked as having no text; nothing below works for it.
+- **Document page**: the extracted text, and
+  - an AI **summary and chronology** (a dated list of events), generated on request and stored with the upload;
+  - **precedents**: decisions from the index closest in meaning to the document;
+  - **a chat about the document**, which answers only from this upload, with a banner;
+  - delete.
+- Identity numbers, IBANs, phone numbers and e-mail addresses are masked before an upload's text is sent to the AI provider; names are not.
+- Uploads are visible only to their owner.
+
+## 8b. Dilekçeler (`/dilekceler`, `/dilekceler/:id`)
+
+- **New draft**: choose a template and optionally a matter; the form is built from the template's fields and pre-filled from the matter where it can be. A field left blank appears in the text as `[alan_adı]`.
+- **Draft list** with open and delete.
+- **Editor**: the title and the text, saved automatically about a second after typing stops, with a save-state line ("Kaydedildi", "Kaydediliyor…", "Kaydedilemedi" with a retry).
+- **Emsal karar öner**: searches the index for the subject of the dispute; "Atfı taslağa ekle" inserts a citation line at the cursor.
+- **Açıklamalar bölümünü yapay zekâya yazdır**: from a statement of the facts (at least 20 characters) and the request, proposes an "açıklamalar" section based on decisions in the index. The proposal lists the sources it was given, shows a warning for any reference not found in them, and enters the draft only through "Öneriyi taslağa ekle".
+- **Export**: "Word olarak indir" (.docx); "Yazdır / PDF olarak kaydet" (the browser's print dialog, printing the petition only); "UDF olarak indir (deneysel)".
+- A permanent notice that this is a draft the signing lawyer must check.
 
 ## 9. Görevler (`/gorevler`)
 
@@ -129,6 +156,7 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 - **Manual task**: title, date and an optional matter.
 - **Rule-based deadline**: pick a rule and a base date, with an optional matter. The due date is the base date plus the rule's days, and the rule description appears under the form.
 - Mark as done (✓ Tamam) or dismissed (✕). Non-pending rows are dimmed.
+- **Reminders**: each morning, a pending deadline that is 7 days or 1 day away (or at its own stored offsets), or due that day, raises a notification and an e-mail to the account address, once for each offset. Requires the scheduler (`make beat`) and an e-mail backend; in development the e-mail is printed to the worker's console.
 - Disclaimer banner.
 
 ## 10. Hesaplama Araçları (`/hesaplama-araclari`)
@@ -152,8 +180,8 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 ## 11a. Bildirimler (`/bildirimler`)
 
 - List of notifications, newest first, unread ones marked "● yeni" and read ones dimmed.
-- Three kinds: a new document in a synced UYAP file (one notification per sync, listing the documents; none for the first sync of a dosya), a rescheduled hearing (old and new date), and a sync problem (at most one a day).
-- Clicking a notification marks it read and opens what it is about: the matter, or Ayarlar for a sync problem.
+- Four kinds: a new document in a synced UYAP file (one notification per sync, listing the documents; none for the first sync of a dosya), a rescheduled hearing (old and new date), a sync problem (at most one a day), and a deadline reminder.
+- Clicking a notification marks it read and opens what it is about: the matter, Görevler for a reminder, or Ayarlar for a sync problem.
 - "Tümünü okundu say".
 - Empty state message.
 
@@ -209,13 +237,13 @@ Source: [extension/](../extension/)
 
 ## 14. Backend-only features (no UI, test via the API)
 
-- **Petition templates**: `GET /practice/templates/` and `POST /practice/templates/<key>/render/` with merge-field substitution.
-- **Link a document to a matter**: `POST /practice/matter-links/`. This is the only way "Bağlantılı Kararlar" gets populated.
-- **Library**: setting note, tags or folder on save; renaming and deleting folders; nested folders.
-- **Matter**: delete, and edit title or client.
+- **Petition templates**: `POST /practice/templates/<key>/render/` renders a template without saving a draft. Templates are created in Django admin.
+- **Library**: nested folders.
 - **Notifications**: `GET /notifications/` (with an `unread` count), `POST /notifications/<id>/read/`, `POST /notifications/read_all/`.
 - **Chat session**: rename and delete.
-- **Deadline**: edit, delete and custom reminder offsets. Offsets are stored only; nothing sends reminders.
+- **Deadline**: edit, delete and custom reminder offsets (the offsets are used by the daily reminder task).
+- **Upload and draft endpoints**: `/practice/uploads/` (`analyze`, `precedents`), `/practice/drafts/` (`suggest_precedents`, `draft_section`, `export?type=docx|udf|txt`), `POST /documents/<id>/summary/`, `GET /documents/<id>/similar/`.
+- **Upload limits**: `UPLOAD_MAX_BYTES` (15 MB). `SIMILAR_DOCUMENTS_MAX_DISTANCE` (0.12) sets how close a decision must be to count as similar.
 - **Paginated search**: `GET /documents/`, the non-streaming variant.
 - **Vekalet calculator** with custom brackets.
 - **Reference and health endpoints**: `GET /health/`, `/jurisdictions/countries/`, `/jurisdictions/sources/`, `/uyap/case-files/`.
@@ -231,4 +259,8 @@ Source: [extension/](../extension/)
 ## Known gaps
 
 - **The extension has never been shown to read UYAP.** Its one UYAP call is written from the portal's code, not from a captured request, and it makes none of the per-dosya calls. Everything downstream of it (matters, hearing tasks, notifications, document text, chat over a matter) works and is tested by pushing data to the sync API directly; `seed_demo_uyap_data` does the same for a demo.
-- **Notifications are in-app only.** No e-mail is sent for them, or for deadline reminders.
+- **E-mail is not connected to a provider.** Deadline reminders are written and tested, but the default backend only prints them. UYAP notifications are in-app only.
+- **UDF export is unverified.** The file has never been opened in UYAP Doküman Editörü. Word export is the dependable one.
+- **Scanned documents cannot be read.** There is no OCR; an upload without a text layer is stored but cannot be summarised, searched against or asked about.
+- **The model-written features have only been run against the test stand-in**: decision summaries, upload analysis and drafted petition sections work mechanically, and their quality with a real provider has not been assessed.
+- **PDF export is the browser's print dialog**, not a generated file.

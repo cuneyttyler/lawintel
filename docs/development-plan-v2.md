@@ -273,17 +273,28 @@ Found along the way:
 
 **Goal:** the features in `product-v2.md` §7.1. Most depend on Phases 3 and 4.
 
-- [ ] **Semantic search in the UI**: no new backend work after Phase 3; adjust the search placeholder and help text to invite plain-language queries.
-- [ ] **Decision summaries**: a task that generates summary, dispute subject and outcome and stores them on `Document`; generated on first view and in bulk for the most-viewed decisions; shown on the decision page marked as AI-generated.
-- [ ] **Similar decisions**: a nearest-neighbour query on the document embedding, an endpoint, and a list on the decision page.
-- [ ] **Document upload**: an upload model with owner scoping and object storage; text extraction for PDF, Word and UDF; summary and chronology; a chat scope for an uploaded document; "find precedents for this document" using its embedding.
-- [ ] **Petition drafting**: a page listing templates; a form built from `merge_fields`, pre-filled from the matter; a draft model; precedent suggestions from retrieval; an editor; the "review before use" notice.
-- [ ] **Export** to Word and PDF, then UDF. Writing UDF needs the same format investigation as Phase 5.
-- [ ] **Library completion**: folder, note and tags on save; rename and delete folders ([LibraryView.vue](../frontend/src/views/LibraryView.vue)).
-- [ ] **Matter completion**: "add to matter" on the decision page; edit and delete matters.
-- [ ] **Deadline reminders**: a daily task that emails reminders at each deadline's stored offsets.
-- [ ] **Mobile layout**: a collapsible navigation in [AppLayout.vue](../frontend/src/layouts/AppLayout.vue), and a pass over every view at phone width. The matter board and the chat session list need the most work.
-- [ ] Tests and a Playwright journey for each feature above.
+**Status:** built and tested against the stand-in model (601 backend tests, 39 browser tests). Nothing here has been used by a lawyer, and the model-written parts (summaries, document analysis, drafted sections) have only been exercised with the test provider, not judged for quality with a real one. What is unverified is listed under each item.
+
+- [x] **Semantic search in the UI**: the search page says that a dispute can be described in one's own sentences. No backend work.
+- [x] **Decision summaries**: summary, dispute subject and outcome stored on `Document`, generated when a user asks for it on the decision page and kept for everyone after that; marked as AI-generated, with any reference the check could not find in the text listed beside it ([summaries.py](../backend/apps/documents/summaries.py)).
+  - [ ] Generating in bulk for the most-viewed decisions. Not built: there is no view counter yet, and a bulk run costs money, so it should follow the plan and quota work in Phase 7.
+- [x] **Similar decisions**: nearest neighbours on the document embedding, same document type, behind `GET /documents/<id>/similar/` and listed on the decision page. The distance cutoff (`SIMILAR_DOCUMENTS_MAX_DISTANCE`, 0.12) is a guess made on 155 documents; it needs tuning on the real corpus.
+- [x] **Document upload** (Belgelerim): PDF, Word, UDF and plain text up to 15 MB, private to the owner; text extracted at upload; summary and chronology on request; a chat scoped to the upload; "find precedents" using its embedding. Identifiers are masked before the text goes to the provider, as for UYAP documents.
+  - [ ] Scanned PDFs have no text layer and are stored as "metin bulunamadı". OCR is not built.
+  - [ ] Files are kept on local disk (`MEDIA_ROOT`). Object storage belongs with production infrastructure in Phase 7.
+- [x] **Petition drafting** (Dilekçeler): templates, a form built from `merge_fields` and pre-filled from the matter, a saved draft with autosave, precedent suggestions with a citation line to insert, an AI-written "açıklamalar" section that is checked like a chat answer and only enters the draft when the lawyer adds it, and a "review before use" notice ([drafting.py](../backend/apps/practice/drafting.py)).
+- [x] **Export** to Word. PDF is the browser's print dialog with a print stylesheet, not a generated file.
+  - [ ] **UDF export is experimental.** The file is written from the published description of the format and has never been opened in UYAP Doküman Editörü; the button says "deneysel". Same open question as the UDF reader in Phase 5.
+- [x] **Library completion**: folder, note and tags on save and afterwards; rename and delete folders.
+- [x] **Matter completion**: "add to matter" on the decision page; edit and delete matters.
+- [x] **Deadline reminders**: a daily task (08:00, Celery Beat) that raises a notification and sends an e-mail at each deadline's offsets (7 and 1 days by default) and on the day, once each ([practice/tasks.py](../backend/apps/practice/tasks.py)).
+  - [ ] No e-mail has been sent for real: the default backend prints to the console. A real provider is Phase 7.
+- [x] **Mobile layout**: navigation is a drawer below the `md` breakpoint, the matter board stacks, the chat session list opens on demand. Checked at 390 px by a browser test for horizontal overflow and by eye on two screens; not checked on a physical phone, and not every view was looked at.
+- [x] Tests and a Playwright journey for each feature above ([test_launch_features.py](../backend/tests/test_launch_features.py), [launch-features.spec.ts](../frontend/e2e/launch-features.spec.ts)).
+
+Found along the way:
+
+- **An interrupted chat answer could be missing after an immediate reload.** The client was told the answer had failed before the partial text was stored, so a page reloaded in that instant showed the question with no answer. Found by a browser test that failed once in the full run; the answer is now stored before the outcome is sent.
 
 **Finished when:** each feature is usable end to end on desktop and phone, with tests.
 

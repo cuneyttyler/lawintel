@@ -30,6 +30,9 @@ const retrievalStage = ref<RetrievalStage | null>(null)
 // The citation marker last clicked: which message it was in and what it points at.
 const focused = ref<{ messageId: string; label: string } | null>(null)
 
+// On a phone the session list is hidden until asked for.
+const showSessions = ref(false)
+
 // Session being renamed in the sidebar, and its draft title.
 const renamingId = ref<string | null>(null)
 const renameDraft = ref('')
@@ -193,6 +196,7 @@ watch(
   () => props.id,
   (id) => {
     focused.value = null
+    showSessions.value = false
     if (id) {
       // `send` creates the session and navigates to it mid-request; the
       // conversation on screen is already the right one, so don't reload
@@ -209,9 +213,16 @@ watch(
   <div class="flex h-full">
     <!-- Session history -->
     <aside
-      class="hidden w-64 shrink-0 flex-col overflow-y-auto border-r p-3 sm:flex"
-      style="border-color: var(--color-border)"
+      class="w-64 shrink-0 flex-col overflow-y-auto border-r p-3 sm:flex"
+      :class="showSessions ? 'fixed inset-y-0 left-0 z-20 flex' : 'hidden'"
+      style="border-color: var(--color-border); background: var(--color-surface)"
     >
+      <button
+        type="button" class="mb-2 self-end text-sm sm:hidden" aria-label="Sohbet listesini kapat"
+        @click="showSessions = false"
+      >
+        ✕ Kapat
+      </button>
       <button
         class="mb-3 rounded-lg border px-3 py-2 text-left text-sm font-medium"
         style="border-color: var(--color-border)"
@@ -266,6 +277,12 @@ watch(
     <div class="flex min-w-0 flex-1 flex-col">
       <div class="flex items-center justify-between border-b px-6 py-3" style="border-color: var(--color-border)">
         <div>
+          <button
+            type="button" class="mb-1 text-xs underline sm:hidden" style="color: var(--color-primary)"
+            :aria-expanded="showSessions" @click="showSessions = true"
+          >
+            Sohbetlerim
+          </button>
           <h1 class="text-base font-semibold">AI Sohbet</h1>
           <p v-if="scopeDocumentId" class="text-xs" style="color: var(--color-text-muted)">
             Bu sohbet seçili karar/mevzuat belgesine odaklanmıştır.
@@ -285,7 +302,7 @@ watch(
         </select>
       </div>
 
-      <div class="flex-1 overflow-y-auto px-6 py-4">
+      <div class="flex-1 overflow-y-auto px-4 py-4 sm:px-6">
         <div v-if="emptyState" class="mx-auto max-w-lg py-16 text-center" style="color: var(--color-text-muted)">
           <p class="mb-2 text-lg">👋 Merhaba, {{ auth.user?.first_name || auth.user?.username }}</p>
           <p class="text-sm">

@@ -81,7 +81,7 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="mx-auto max-w-3xl px-6 py-8">
+  <div class="mx-auto max-w-3xl px-4 py-8 sm:px-6">
     <h1 class="mb-1 text-2xl font-semibold">Görevler ve Süreler</h1>
     <p class="mb-2 text-sm" style="color: var(--color-text-muted)">
       UYAP'tan senkronize edilen duruşmalar, elle eklediğiniz görevler ve kural bazlı hesaplanan süreler burada

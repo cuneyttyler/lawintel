@@ -58,7 +58,7 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="mx-auto max-w-7xl px-6 py-8">
+  <div class="mx-auto max-w-7xl px-4 py-8 sm:px-6">
     <div class="mb-6 flex items-center justify-between">
       <div>
         <h1 class="text-2xl font-semibold">Dosyalarım</h1>
@@ -114,7 +114,8 @@ onMounted(load)
 
     <div v-if="loading" class="py-16 text-center" style="color: var(--color-text-muted)">Yükleniyor…</div>
 
-    <div v-else class="grid gap-4" style="grid-template-columns: repeat(5, minmax(220px, 1fr)); overflow-x: auto">
+    <!-- One column per stage where there is room; on a phone the stages stack. -->
+    <div v-else class="grid gap-4 md:overflow-x-auto md:[grid-template-columns:repeat(5,minmax(220px,1fr))]">
       <div v-for="stage in STAGES" :key="stage.key" class="min-w-0">
         <div class="mb-2 flex items-center justify-between px-1">
           <h2 class="text-xs font-semibold uppercase" style="color: var(--color-text-muted)">{{ stage.label }}</h2>

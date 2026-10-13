@@ -1,5 +1,5 @@
 import client, { baseURL, getAccessToken } from './client'
-import type { DocumentDetail, DocumentListItem, Paginated } from './types'
+import type { DocumentDetail, DocumentListItem, DocumentSummary, Paginated } from './types'
 
 export interface SearchParams {
   q?: string
@@ -130,6 +130,18 @@ export async function streamSearch(params: SearchParams, handlers: SearchStreamH
 
 export async function getDocument(id: string) {
   const res = await client.get<DocumentDetail>(`/documents/${id}/`)
+  return res.data
+}
+
+/** The document's AI summary, generated now if it has none yet. */
+export async function summarizeDocument(id: string) {
+  const res = await client.post<DocumentSummary>(`/documents/${id}/summary/`)
+  return res.data
+}
+
+/** Documents close in meaning to this one. `available` is false while it has no embedding. */
+export async function listSimilarDocuments(id: string) {
+  const res = await client.get<{ available: boolean; results: DocumentListItem[] }>(`/documents/${id}/similar/`)
   return res.data
 }
 

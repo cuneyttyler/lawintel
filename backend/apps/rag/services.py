@@ -184,6 +184,22 @@ def _active_provider() -> tuple[str, str, str] | None:
     return None
 
 
+class NoProviderConfigured(Exception):
+    """No AI provider is set up, so nothing can be generated."""
+
+
+def generate(system: str, user: str) -> tuple[str, str]:
+    """One complete, non-streamed generation with the active provider, for
+    features that need a piece of text rather than a conversation
+    (summaries, document analysis, draft sections). Returns (text, model
+    name). Raises NoProviderConfigured or ProviderError."""
+    active = _active_provider()
+    if active is None:
+        raise NoProviderConfigured()
+    provider, api_key, model = active
+    return providers.complete(provider, api_key, model, system, [{'role': 'user', 'content': user}]), model
+
+
 def trim_history(history: list[dict] | None) -> list[dict]:
     """The most recent turns that fit the budget, oldest first, starting
     with a user turn (providers reject a conversation that opens with the
@@ -247,7 +263,7 @@ def corpus_date() -> str:
 
 
 def stream_answer(question: str, *, mode: str = 'plain', country: str | None = None,
-                  scope_document: Document | None = None, scope_matter=None,
+                  scope_document: Document | None = None, scope_matter=None, scope_upload=None,
                   history: list[dict] | None = None) -> Iterator[dict]:
     """Yields event dicts — see the module docstring for the sequence.
 
@@ -261,6 +277,13 @@ def stream_answer(question: str, *, mode: str = 'plain', country: str | None = N
     if scope_document is not None:
         yield {'type': 'retrieving', 'stage': 'db'}
         documents = [scope_document]
+    elif scope_upload is not None:
+        # The user's own uploaded file: private, so masked like UYAP text.
+        yield {'type': 'retrieving', 'stage': 'db'}
+        documents = [_MatterSource(
+            id=str(scope_upload.id), title=scope_upload.title, full_text=scope_upload.full_text,
+            source_name='Yüklenen belge',
+        )] if scope_upload.full_text.strip() else []
     elif scope_matter is not None:
         yield {'type': 'retrieving', 'stage': 'db'}
         documents = _documents_from_matter(scope_matter)
@@ -281,7 +304,8 @@ def stream_answer(question: str, *, mode: str = 'plain', country: str | None = N
         return
 
     attach_text([d for d in documents if isinstance(d, Document)])
-    sources_block, citations = build_sources(documents, question, pinned=scope_document is not None)
+    pinned = scope_document is not None or scope_upload is not None
+    sources_block, citations = build_sources(documents, question, pinned=pinned)
 
     if active is None:
         text = ('AI asistanı şu anda yapılandırılmamış (yöneticinin Admin Paneli → LLM Ayarları bölümünden bir AI '

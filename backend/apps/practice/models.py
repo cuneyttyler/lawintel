@@ -2,6 +2,7 @@ import uuid
 
 from django.conf import settings
 from django.db import models
+from pgvector.django import VectorField
 
 from apps.uyap.models import CaseFile
 
@@ -185,3 +186,76 @@ class FeeCalculation(models.Model):
 
     class Meta:
         ordering = ['-created_at']
+
+
+class DeadlineReminder(models.Model):
+    """A reminder that has gone out, so the daily job never sends the same
+    one twice: one row per deadline per days-before offset."""
+
+    deadline = models.ForeignKey(Deadline, on_delete=models.CASCADE, related_name='reminders_sent')
+    offset_days = models.PositiveIntegerField()
+    sent_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ('deadline', 'offset_days')
+
+
+def _upload_path(instance, filename):
+    # Under the owner's id, with a fresh name: the original filename is kept
+    # in the database, never trusted as a path.
+    return f'uploads/{instance.owner_id}/{uuid.uuid4().hex}'
+
+
+class UploadedDocument(models.Model):
+    """A document the user brought themselves (a petition, a contract, a
+    decision they were sent). Private to its owner. Its text is extracted
+    once at upload; summary and chronology are generated on request."""
+
+    class TextStatus(models.TextChoices):
+        OK = 'ok', 'Metin okundu'
+        EMPTY = 'empty', 'Metin bulunamadı'      # e.g. a scanned PDF: pages but no text layer
+        FAILED = 'failed', 'Dosya okunamadı'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='uploads')
+    matter = models.ForeignKey(Matter, null=True, blank=True, on_delete=models.SET_NULL, related_name='uploads')
+    title = models.CharField(max_length=255)
+    original_name = models.CharField(max_length=255)
+    size = models.PositiveIntegerField(default=0)
+    file = models.FileField(upload_to=_upload_path)
+    full_text = models.TextField(blank=True)
+    text_status = models.CharField(max_length=10, choices=TextStatus.choices, default=TextStatus.OK)
+    embedding = VectorField(dimensions=384, null=True, blank=True)
+    summary = models.TextField(blank=True)
+    # [{'date': '14.03.2023', 'event': '...'}], as extracted by the model.
+    chronology = models.JSONField(default=list, blank=True)
+    analyzed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return self.title
+
+
+class Draft(models.Model):
+    """A petition being written (product.md §8.4): started from a template,
+    filled from the matter, edited by the lawyer. Always a draft — nothing
+    here is filed anywhere."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='drafts')
+    matter = models.ForeignKey(Matter, null=True, blank=True, on_delete=models.SET_NULL, related_name='drafts')
+    template = models.ForeignKey(PetitionTemplate, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    title = models.CharField(max_length=255)
+    values = models.JSONField(default=dict, blank=True)   # the merge-field values it was started with
+    body = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-updated_at']
+
+    def __str__(self):
+        return self.title

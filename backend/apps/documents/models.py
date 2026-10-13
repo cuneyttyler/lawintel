@@ -50,7 +50,16 @@ class Document(models.Model):
     finality = models.CharField(max_length=30, blank=True)
 
     full_text = models.TextField()
+    # AI-generated on first request (apps.documents.summaries) and kept:
+    # a short summary, what the dispute is about, and how it ended. Always
+    # shown labelled as machine-written. `summary_flags` lists references
+    # in the summary that could not be found in the text it summarises.
     summary = models.TextField(blank=True)
+    dispute_subject = models.CharField(max_length=500, blank=True)
+    outcome = models.CharField(max_length=300, blank=True)
+    summary_generated_at = models.DateTimeField(null=True, blank=True)
+    summary_model = models.CharField(max_length=100, blank=True)
+    summary_flags = models.JSONField(default=list, blank=True)
     content_hash = models.CharField(max_length=64, blank=True)
     # Diacritic-folded, lowercased `title + full_text`, kept in sync at
     # ingestion — SQLite's `icontains` does plain substring matching, so a

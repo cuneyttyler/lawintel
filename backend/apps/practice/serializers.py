@@ -3,7 +3,17 @@ from rest_framework import serializers
 from apps.api.ownership import OwnedRelationsMixin
 from apps.documents.serializers import DocumentListSerializer
 
-from .models import Deadline, DeadlineRule, Folder, LibraryItem, Matter, MatterLink, PetitionTemplate
+from .models import (
+    Deadline,
+    DeadlineRule,
+    Draft,
+    Folder,
+    LibraryItem,
+    Matter,
+    MatterLink,
+    PetitionTemplate,
+    UploadedDocument,
+)
 
 
 class MatterSerializer(OwnedRelationsMixin, serializers.ModelSerializer):
@@ -79,3 +89,26 @@ class PetitionTemplateSerializer(serializers.ModelSerializer):
     class Meta:
         model = PetitionTemplate
         fields = ['key', 'title', 'category', 'body_template', 'merge_fields']
+
+
+class UploadedDocumentSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = UploadedDocument
+        fields = ['id', 'title', 'original_name', 'size', 'matter', 'text_status', 'analyzed_at', 'created_at']
+        read_only_fields = fields
+
+
+class UploadedDocumentDetailSerializer(UploadedDocumentSerializer):
+    class Meta(UploadedDocumentSerializer.Meta):
+        fields = UploadedDocumentSerializer.Meta.fields + ['full_text', 'summary', 'chronology']
+        read_only_fields = fields
+
+
+class DraftSerializer(OwnedRelationsMixin, serializers.ModelSerializer):
+    owned_relations = {'matter': 'owner'}
+
+    class Meta:
+        model = Draft
+        fields = ['id', 'title', 'matter', 'template', 'values', 'body', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'created_at', 'updated_at']
+        extra_kwargs = {'body': {'required': False}}

@@ -40,11 +40,11 @@ class ChatMessageSerializer(serializers.ModelSerializer):
 
 
 class ChatSessionSerializer(OwnedRelationsMixin, serializers.ModelSerializer):
-    owned_relations = {'scope_matter': 'owner'}
+    owned_relations = {'scope_matter': 'owner', 'scope_upload': 'owner'}
 
     class Meta:
         model = ChatSession
-        fields = ['id', 'title', 'scope_document', 'scope_matter', 'created_at', 'updated_at']
+        fields = ['id', 'title', 'scope_document', 'scope_matter', 'scope_upload', 'created_at', 'updated_at']
         read_only_fields = ['id', 'created_at', 'updated_at']
 
 

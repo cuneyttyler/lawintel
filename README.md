@@ -41,7 +41,9 @@ make status       # confirm the two servers are listening
 make stop
 ```
 
-Crawls started from Admin Paneli → Crawler run on the worker. `make dev` does not start the scheduler; run `make beat` for the nightly crawls and the embedding backlog, or `make embed` to work through the embedding backlog once.
+Crawls started from Admin Paneli → Crawler run on the worker. `make dev` does not start the scheduler; run `make beat` for the nightly crawls, the embedding backlog and the 08:00 deadline reminders, or `make embed` to work through the embedding backlog once.
+
+Reminder e-mails are printed to the worker's console unless `EMAIL_BACKEND` and the `EMAIL_*` variables in `backend/.env` point at a real mail server. Uploaded documents are stored under `backend/media/`, which is not in git.
 
 Open `http://localhost:5181/` and register. The API is at `http://127.0.0.1:5001/api/v1/` and the Django admin at `http://127.0.0.1:5001/admin/`.
 
@@ -49,7 +51,7 @@ Background jobs and the production server, each in the foreground:
 
 ```
 make worker        # Celery worker (already started by `make dev`)
-make beat          # Celery scheduler: nightly crawls, embedding backlog every 2 minutes
+make beat          # Celery scheduler: nightly crawls, embedding backlog every 2 minutes, deadline reminders
 make worker-check  # sends a test task and prints "pong" when a worker answers
 make serve         # backend under uvicorn (ASGI), as it runs in production
 ```

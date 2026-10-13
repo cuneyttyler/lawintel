@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Deadline, DeadlineRule, FeeCalculation, Folder, LibraryItem, Matter, MatterLink, PetitionTemplate
+from .models import Draft, UploadedDocument, Deadline, DeadlineRule, FeeCalculation, Folder, LibraryItem, Matter, MatterLink, PetitionTemplate
 
 
 @admin.register(Matter)
@@ -43,3 +43,20 @@ class PetitionTemplateAdmin(admin.ModelAdmin):
 @admin.register(FeeCalculation)
 class FeeCalculationAdmin(admin.ModelAdmin):
     list_display = ['calculator_key', 'owner', 'created_at']
+
+
+@admin.register(UploadedDocument)
+class UploadedDocumentAdmin(admin.ModelAdmin):
+    list_display = ['title', 'owner', 'text_status', 'size', 'created_at']
+    list_filter = ['text_status']
+    # Staff see that a document exists, not what it says: this is a
+    # lawyer's client material.
+    exclude = ['full_text', 'summary', 'chronology', 'embedding', 'file']
+    readonly_fields = ['title', 'owner', 'matter', 'original_name', 'size', 'text_status', 'analyzed_at']
+
+
+@admin.register(Draft)
+class DraftAdmin(admin.ModelAdmin):
+    list_display = ['title', 'owner', 'matter', 'updated_at']
+    exclude = ['body', 'values']
+    readonly_fields = ['title', 'owner', 'matter', 'template']

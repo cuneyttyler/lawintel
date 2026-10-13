@@ -61,7 +61,7 @@ function formatTL(n: number) {
 </script>
 
 <template>
-  <div class="mx-auto max-w-2xl px-6 py-8">
+  <div class="mx-auto max-w-2xl px-4 py-8 sm:px-6">
     <h1 class="mb-1 text-2xl font-semibold">Hesaplama Araçları</h1>
     <p class="mb-4 text-sm" style="color: var(--color-text-muted)">Vekalet ücreti, yasal faiz ve icra harcı hesaplamaları.</p>
 

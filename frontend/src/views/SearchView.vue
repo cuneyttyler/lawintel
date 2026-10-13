@@ -69,7 +69,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="mx-auto max-w-4xl px-6 py-8">
+  <div class="mx-auto max-w-4xl px-4 py-8 sm:px-6">
     <h1 class="mb-1 text-2xl font-semibold">Karar Arama</h1>
     <p class="mb-6 text-sm" style="color: var(--color-text-muted)">
       Yargıtay, Danıştay, bölge adliye mahkemeleri ve Anayasa Mahkemesi kararları içinde arama yapın. Uyuşmazlığı

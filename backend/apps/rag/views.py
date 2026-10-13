@@ -67,11 +67,23 @@ class ChatAskStreamView(APIView):
         def event_stream():
             yield {'type': 'user_message', 'id': str(user_msg.id)}
             state = {'text': '', 'citations': [], 'verification': {}, 'complete': False}
-            assistant_msg = None
+            saved = []
+
+            def save():
+                if saved or not state['text'].strip():
+                    return
+                saved.append(ChatMessage.objects.create(
+                    session=session, role=ChatMessage.Role.ASSISTANT, content=state['text'],
+                    citations=state['citations'], verification=state['verification'],
+                    incomplete=not state['complete'],
+                ))
+                session.save(update_fields=['updated_at'])
+
             try:
                 for event in stream_answer(
                     question, mode=mode, country=country, history=history,
                     scope_document=session.scope_document, scope_matter=session.scope_matter,
+                    scope_upload=session.scope_upload,
                 ):
                     kind = event['type']
                     if kind == 'sources':
@@ -86,21 +98,19 @@ class ChatAskStreamView(APIView):
                         # `partial` and `citations` are for this function,
                         # not the client, which has already received both.
                         event = {k: v for k, v in event.items() if k not in ('partial', 'citations')}
+                    if kind in ('done', 'error'):
+                        # Stored before the client hears the outcome: a page
+                        # reloaded the moment the answer ends must find it.
+                        save()
                     yield event
             finally:
-                # Runs on normal completion, on a provider error, and when
-                # the client disconnects mid-stream (the generator is closed).
-                if state['text'].strip():
-                    assistant_msg = ChatMessage.objects.create(
-                        session=session, role=ChatMessage.Role.ASSISTANT, content=state['text'],
-                        citations=state['citations'], verification=state['verification'],
-                        incomplete=not state['complete'],
-                    )
-                    session.save(update_fields=['updated_at'])
+                # Also reached when the client disconnects mid-stream (the
+                # generator is closed) with nothing stored yet.
+                save()
             # Outside the `finally`: a generator that yields while being
             # closed raises RuntimeError. Only a still-connected client is told.
-            if assistant_msg is not None:
-                yield {'type': 'saved', 'id': str(assistant_msg.id), 'incomplete': assistant_msg.incomplete}
+            if saved:
+                yield {'type': 'saved', 'id': str(saved[0].id), 'incomplete': saved[0].incomplete}
 
         return sse_response(request, event_stream())
 

@@ -231,6 +231,18 @@ Providers: Anthropic and Mistral have been called with real keys (Mistral's repl
 
 **Observed once, on the development database (155 documents):** a question about unpaid rent retrieved the relevant statute article first once the semantic leg was warm; the model declined to state anything its sources did not contain; and on an earlier run verification flagged "6502 sayılı", a law number the model had supplied from its own knowledge. First token took 7 to 18 seconds with `claude-sonnet-5-5`, which is slow and unexplained. Two runs are an anecdote, not a measurement.
 
+### One-shot model features — added 2026-10 (development-plan-v2.md Phase 6)
+
+Three features call the model once, without streaming, through `providers.generate()`; each raises `NoProviderConfigured` or a classified provider error, which the endpoint turns into a message.
+
+- **Decision summary** (`apps/documents/summaries.py`). The first 9,000 and last 5,000 characters of the decision are sent with a prompt asking for three labelled lines (`ÖZET`, `UYUŞMAZLIK`, `SONUÇ`). The reply is parsed leniently, checked for references that are not in the text, and stored on `Document`. It is generated when someone asks for it and reused afterwards.
+- **Upload analysis** (`apps/practice/documents_views.py`). `UploadedDocument` stores the file under `MEDIA_ROOT`, the text extracted at upload by `apps/practice/extraction.py` (pypdf, python-docx, the UDF reader, plain text; zip-based formats are refused above 80 MB uncompressed and PDFs above 2,000 pages), and an embedding of that text. `analyze` asks for a summary and a dated chronology; `precedents` is a nearest-neighbour query from the upload's embedding. `ChatSession.scope_upload` pins a chat to it. Text is masked as for UYAP documents before it leaves.
+- **Petition section** (`apps/practice/drafting.py`). `draft_section` retrieves decisions for the stated facts, sends their passages, and returns the text with the sources and the verification result; nothing is written to the draft by the server.
+
+Similar decisions (`GET /documents/<id>/similar/`) use no model call: the nearest documents of the same type by embedding distance, kept only below `SIMILAR_DOCUMENTS_MAX_DISTANCE`.
+
+Drafts export to .docx with python-docx and to UDF with `to_udf`, written from the published description of the format; **the UDF output has not been opened in UYAP's editor**. Deadline reminders are `apps/practice/tasks.send_deadline_reminders`, scheduled by Beat at 08:00, with one `DeadlineReminder` row per deadline and offset so nothing is sent twice.
+
 ## 8. Frontend (Vue) — ✅ built
 
 ```
@@ -240,7 +252,9 @@ frontend/src/
     DocumentDetailView.vue  # full text, articles, citations_out, "ask about this doc" → scoped chat
     ChatView.vue            # session list, streaming answer with retrieval-loading state + blinking cursor
     LoginView.vue / RegisterView.vue / SettingsView.vue
-    # 🚧 not built yet: MattersView, LibraryView, TasksView, UyapConnectionView
+    MattersView.vue / MatterDetailView.vue / LibraryView.vue / TasksView.vue / NotificationsView.vue
+    UploadsView.vue / UploadDetailView.vue    # Belgelerim: upload, analysis, precedents, scoped chat
+    DraftsView.vue / DraftEditorView.vue      # Dilekçeler: template form, autosaving editor, export
   components/
     CitationChip.vue        # expandable inline source snippet — shared by Search & Chat
     DocumentCard.vue
@@ -249,7 +263,7 @@ frontend/src/
     chat.ts      # streamAsk() — fetch()+ReadableStream SSE client (NOT EventSource: it can't
                  # send an Authorization header, so the stream is hand-parsed from fetch's body reader)
   stores/auth.ts # Pinia
-  layouts/AppLayout.vue  # left sidebar shell
+  layouts/AppLayout.vue  # left sidebar; a drawer opened from a top bar below the md breakpoint
 ```
 
 `CitationChip` is deliberately one shared component: search results and chat answers both need "click to see the actual source passage."

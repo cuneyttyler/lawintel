@@ -7,10 +7,11 @@ export async function listSessions() {
   return Array.isArray(data) ? data : data.results
 }
 
-export async function createSession(scopeDocument?: string, scopeMatter?: string) {
+export async function createSession(scopeDocument?: string, scopeMatter?: string, scopeUpload?: string) {
   const res = await client.post<ChatSession>('/chat/sessions/', {
     scope_document: scopeDocument ?? null,
     scope_matter: scopeMatter ?? null,
+    scope_upload: scopeUpload ?? null,
   })
   return res.data
 }

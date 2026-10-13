@@ -54,6 +54,7 @@ class Notification(models.Model):
         NEW_DOCUMENT = 'new_document', 'Yeni evrak'
         HEARING = 'hearing', 'Duruşma'
         SYNC_PROBLEM = 'sync_problem', 'Senkronizasyon sorunu'
+        DEADLINE = 'deadline', 'Süre hatırlatması'
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     owner = models.ForeignKey('accounts.User', on_delete=models.CASCADE, related_name='notifications')

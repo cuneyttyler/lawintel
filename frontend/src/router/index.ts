@@ -56,6 +56,28 @@ const router = createRouter({
           props: true,
         },
         {
+          path: 'belgelerim',
+          name: 'uploads',
+          component: () => import('@/views/UploadsView.vue'),
+        },
+        {
+          path: 'belgelerim/:id',
+          name: 'upload-detail',
+          component: () => import('@/views/UploadDetailView.vue'),
+          props: true,
+        },
+        {
+          path: 'dilekceler',
+          name: 'drafts',
+          component: () => import('@/views/DraftsView.vue'),
+        },
+        {
+          path: 'dilekceler/:id',
+          name: 'draft-editor',
+          component: () => import('@/views/DraftEditorView.vue'),
+          props: true,
+        },
+        {
           path: 'kutuphane',
           name: 'library',
           component: () => import('@/views/LibraryView.vue'),

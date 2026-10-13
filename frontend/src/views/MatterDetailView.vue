@@ -18,6 +18,37 @@ const startingChat = ref(false)
 const editingNotes = ref(false)
 const notesDraft = ref('')
 
+// Editing the matter's own details.
+const editing = ref(false)
+const titleDraft = ref('')
+const clientDraft = ref('')
+
+function startEdit() {
+  if (!matter.value) return
+  titleDraft.value = matter.value.title
+  clientDraft.value = matter.value.client_name
+  editing.value = true
+}
+
+async function saveEdit() {
+  if (!matter.value || !titleDraft.value.trim()) return
+  const updated = await practiceApi.updateMatter(matter.value.id, {
+    title: titleDraft.value.trim(), client_name: clientDraft.value.trim(),
+  })
+  matter.value = { ...matter.value, ...updated }
+  editing.value = false
+}
+
+async function removeMatter() {
+  if (!matter.value) return
+  const question =
+    `"${matter.value.title}" dosyası silinsin mi? Dosyanın görevleri ve bağlantıları da silinir. ` +
+    'UYAP dosyasının kendisi ve kütüphanenizdeki kararlar etkilenmez.'
+  if (!window.confirm(question)) return
+  await practiceApi.deleteMatter(matter.value.id)
+  router.replace({ name: 'matters' })
+}
+
 // Merging this matter into another one the lawyer already keeps.
 const otherMatters = ref<Matter[]>([])
 const mergeTarget = ref('')
@@ -93,7 +124,7 @@ watch(() => props.id, () => {
 </script>
 
 <template>
-  <div class="mx-auto max-w-3xl px-6 py-8">
+  <div class="mx-auto max-w-3xl px-4 py-8 sm:px-6">
     <router-link to="/dosyalarim" class="mb-4 inline-block text-sm" style="color: var(--color-primary)">
       ← Dosyalarıma dön
     </router-link>
@@ -101,16 +132,41 @@ watch(() => props.id, () => {
     <div v-if="loading" class="py-16 text-center" style="color: var(--color-text-muted)">Yükleniyor…</div>
 
     <template v-else-if="matter">
-      <div class="mb-6 flex items-start justify-between gap-4">
-        <div>
+      <div class="mb-6 flex flex-wrap items-start justify-between gap-4">
+        <div class="min-w-0">
           <span
             class="mb-2 inline-block rounded-full px-2 py-0.5 text-xs font-medium"
             style="background: var(--color-primary); color: var(--color-primary-contrast)"
           >
             {{ stageLabels[matter.stage] }}
           </span>
-          <h1 class="text-xl font-semibold">{{ matter.title }}</h1>
-          <p v-if="matter.client_name" class="text-sm" style="color: var(--color-text-muted)">{{ matter.client_name }}</p>
+          <form v-if="editing" class="space-y-2" @submit.prevent="saveEdit">
+            <input
+              v-model="titleDraft" required aria-label="Dosya başlığı"
+              class="block w-full rounded-lg border px-3 py-1.5 text-base font-semibold"
+              style="border-color: var(--color-border); background: var(--color-surface)"
+            />
+            <input
+              v-model="clientDraft" aria-label="Müvekkil" placeholder="Müvekkil"
+              class="block w-full rounded-lg border px-3 py-1.5 text-sm"
+              style="border-color: var(--color-border); background: var(--color-surface)"
+            />
+            <button
+              type="submit" class="rounded-lg px-3 py-1.5 text-xs font-medium"
+              style="background: var(--color-primary); color: var(--color-primary-contrast)"
+            >
+              Kaydet
+            </button>
+            <button type="button" class="ml-2 text-xs" style="color: var(--color-text-muted)" @click="editing = false">Vazgeç</button>
+          </form>
+          <template v-else>
+            <h1 class="text-xl font-semibold">{{ matter.title }}</h1>
+            <p v-if="matter.client_name" class="text-sm" style="color: var(--color-text-muted)">{{ matter.client_name }}</p>
+            <p class="mt-1 text-xs">
+              <button style="color: var(--color-primary)" @click="startEdit">Düzenle</button>
+              <button class="ml-3" style="color: var(--color-danger)" @click="removeMatter">Dosyayı sil</button>
+            </p>
+          </template>
         </div>
         <button
           :disabled="startingChat"

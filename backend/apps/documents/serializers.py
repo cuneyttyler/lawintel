@@ -66,6 +66,7 @@ class DocumentDetailSerializer(serializers.ModelSerializer):
         model = Document
         fields = [
             'id', 'title', 'doc_type', 'source_name', 'source_key', 'country', 'url',
-            'court_chamber', 'decision_date', 'esas_no', 'karar_no', 'norm_type', 'full_text',
-            'summary', 'fetched_at', 'articles', 'citations_out',
+            'court_chamber', 'decision_date', 'esas_no', 'karar_no', 'norm_type', 'finality', 'full_text',
+            'summary', 'dispute_subject', 'outcome', 'summary_generated_at', 'summary_flags',
+            'fetched_at', 'articles', 'citations_out',
         ]

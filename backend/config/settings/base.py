@@ -115,6 +115,11 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'apps.search.tasks.embed_pending_documents',
         'schedule': 120.0,
     },
+    # 08:00 Istanbul time: deadline reminders for the day.
+    'deadline-reminders': {
+        'task': 'apps.practice.tasks.send_deadline_reminders',
+        'schedule': crontab(hour=8, minute=0),
+    },
 }
 
 # How far back the daily crawl re-reads sources that list by date. Courts
@@ -204,6 +209,33 @@ SEARCH_QUERY_EMBED_TIMEOUT = float(os.environ.get('SEARCH_QUERY_EMBED_TIMEOUT', 
 SEARCH_SEMANTIC_MAX_DISTANCE = float(os.environ.get('SEARCH_SEMANTIC_MAX_DISTANCE', '0.17'))
 SEARCH_SEMANTIC_ONLY = _env_flag('SEARCH_SEMANTIC_ONLY', True)
 SEARCH_SEMANTIC_ONLY_MAX_DISTANCE = float(os.environ.get('SEARCH_SEMANTIC_ONLY_MAX_DISTANCE', '0.16'))
+
+# How close (cosine distance between two documents' embeddings) a decision
+# must be to be listed as "similar". A first guess, to be tuned on the real
+# corpus like the other distance cutoffs above.
+SIMILAR_DOCUMENTS_MAX_DISTANCE = float(os.environ.get('SIMILAR_DOCUMENTS_MAX_DISTANCE', '0.12'))
+
+# --- User uploads ---
+# Stored through Django's file storage: the local disk here, object storage
+# in production (configured with the deployment, development-plan-v2.md
+# Phase 7). Never served directly; the app reads them back itself.
+MEDIA_ROOT = BASE_DIR / 'media'
+UPLOAD_MAX_BYTES = int(os.environ.get('UPLOAD_MAX_BYTES', str(15 * 1024 * 1024)))
+UPLOAD_EXTENSIONS = ('.pdf', '.docx', '.udf', '.txt')
+
+# --- E-mail ---
+# Printed to the console unless a real backend is configured. Any SMTP
+# provider works: set EMAIL_BACKEND to django.core.mail.backends.smtp.EmailBackend
+# and the EMAIL_* variables.
+EMAIL_BACKEND = os.environ.get('EMAIL_BACKEND', 'django.core.mail.backends.console.EmailBackend')
+EMAIL_HOST = os.environ.get('EMAIL_HOST', '')
+EMAIL_PORT = int(os.environ.get('EMAIL_PORT', '587'))
+EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', '')
+EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')
+EMAIL_USE_TLS = _env_flag('EMAIL_USE_TLS', True)
+DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', 'Hukuk Asistanı <no-reply@localhost>')
+# Where links in e-mails point.
+FRONTEND_URL = os.environ.get('FRONTEND_URL', 'http://localhost:5181').rstrip('/')
 
 # --- AI Assistant (product.md §5) ---
 

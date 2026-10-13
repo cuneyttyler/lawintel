@@ -74,6 +74,10 @@ class ChatSession(models.Model):
     scope_matter = models.ForeignKey(
         'practice.Matter', null=True, blank=True, on_delete=models.SET_NULL, related_name='+'
     )
+    # A chat about one of the user's own uploaded documents.
+    scope_upload = models.ForeignKey(
+        'practice.UploadedDocument', null=True, blank=True, on_delete=models.SET_NULL, related_name='+'
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

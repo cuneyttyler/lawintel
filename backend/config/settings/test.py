@@ -18,5 +18,7 @@ PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']
 # developer's .env.
 ANTHROPIC_API_KEY = ''
 
+EMAIL_BACKEND = 'django.core.mail.backends.locmem.EmailBackend'
+
 # Nothing cached between tests: each one builds its own data.
 CACHES = {'default': {'BACKEND': 'django.core.cache.backends.dummy.DummyCache'}}

@@ -39,8 +39,10 @@ test('register, search for a decision, open it and save it', async ({ page }) =>
   await expect(page.getByRole('heading', { level: 1, name: /Kira Sözleşmesinin Feshi/ })).toBeVisible()
   await expect(page.getByRole('link', { name: '← Karar aramasına dön' })).toBeVisible()
 
-  // Save it; saving again must not fail (it used to).
+  // Save it to the library, with a note.
   await page.getByRole('button', { name: /Kütüphaneye ekle/ }).click()
+  await page.getByLabel('Not', { exact: true }).fill('Tahliye için önemli')
+  await page.getByRole('button', { name: 'Kaydet', exact: true }).click()
   await expect(page.getByRole('button', { name: '✓ Kaydedildi' })).toBeVisible()
 
   await page.getByRole('link', { name: 'Kütüphane' }).click()
