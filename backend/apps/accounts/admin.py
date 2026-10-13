@@ -1,7 +1,13 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
 
-from .models import Organization, User
+from .models import Notification, Organization, User
+
+
+@admin.register(Notification)
+class NotificationAdmin(admin.ModelAdmin):
+    list_display = ['title', 'owner', 'kind', 'created_at', 'read_at']
+    list_filter = ['kind']
 
 
 @admin.register(Organization)

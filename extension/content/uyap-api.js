@@ -16,20 +16,25 @@
 //     evrak-service/dosya/getDosyaById, tarafvekil-service/getDosyaTarafListesiBase,
 //     safahat-service/getPersonelSafahatListForMainMenu.
 //
-// NOT CONFIRMED (needs a real logged-in session to verify — this environment
-// had no UYAP account to test against):
+// NOT CONFIRMED (needs a real logged-in session to verify — nobody working
+// on this has had a UYAP account to test against):
 //   - The exact request-body/"kriter" field names getDosyaListByKriter expects.
 //   - Whether the response for a lawyer's own dosya list is scoped by
 //     the endpoint itself or needs an explicit personnel/avukat id in the body.
+//   - Everything about the per-dosya calls (parties, hearings, safahat,
+//     documents). They are deliberately NOT implemented here: the backend
+//     endpoints for them exist and are tested, but writing the UYAP side
+//     from guesses would only look finished. docs/uyap.md describes the
+//     capture needed to write them.
 //
-// This file is written to fail LOUDLY and INFORMATIVELY (console.error with
-// the full response body) rather than silently — UYAP's backend framework
-// (same "tr.gov.adalet.core" family seen on karararama.yargitay.gov.tr) tends
-// to return descriptive Turkish validation errors, which is exactly the
-// signal needed to fill in the one remaining unknown above.
+// This file is written to fail LOUDLY and INFORMATIVELY: any failure is
+// logged to the console with the full response body, shown in the
+// extension popup, and reported to Hukuk Asistanı so the lawyer sees
+// "sync is not working" in the app instead of silently stale data.
 
 (function () {
   const GATEWAY_BASE = 'https://arasta.adalet.gov.tr/kapi';
+  const SYNC_INTERVAL_MS = 5 * 60 * 1000;
 
   function authHeaders() {
     return {
@@ -61,7 +66,7 @@
     }
     if (!res.ok) {
       console.error(`[Hukuk Asistanı] UYAP API hatası (${service}/${path}, HTTP ${res.status}):`, parsed);
-      throw new Error(`UYAP API hatası: ${res.status}`);
+      throw new Error(`UYAP ${service}/${path} isteği başarısız oldu (HTTP ${res.status}).`);
     }
     return parsed;
   }
@@ -75,36 +80,68 @@
       uyap_dosya_no: row.dosyaNo || row.esasNo || row.dosyaEsasNo || String(row.dosyaId ?? ''),
       mahkeme: row.birimAdi || row.mahkemeAdi || '',
       dosya_turu: row.dosyaTurAciklama || row.dosyaTuru || '',
-      taraflar: [],
       raw_payload: row,
     };
   }
 
+  function send(message) {
+    return new Promise((resolve) => chrome.runtime.sendMessage(message, (res) => resolve(res)));
+  }
+
+  async function fail(message) {
+    console.warn(`[Hukuk Asistanı] ${message}`);
+    await send({ type: 'RECORD_OUTCOME', outcome: { ok: false, message } });
+    await send({ type: 'REPORT_ERROR', error: message });
+    return { ok: false, message };
+  }
+
+  let running = false;
+
   async function syncDosyalar() {
+    if (running) return { ok: false, message: 'Senkronizasyon zaten sürüyor.' };
     if (!isAuthenticated()) {
-      console.info('[Hukuk Asistanı] UYAP oturumu bulunamadı, senkronizasyon atlandı.');
-      return;
+      // Not an error worth reporting: the lawyer simply is not logged in yet.
+      const message = 'UYAP oturumu açık değil. UYAP Avukat Portal\'a giriş yapın.';
+      await send({ type: 'RECORD_OUTCOME', outcome: { ok: false, message } });
+      return { ok: false, message };
     }
+    running = true;
     try {
       const response = await callGateway('evrak-service', 'dosya/getDosyaListByKriter', {});
       const rows = response?.data ?? response?.sonuc ?? (Array.isArray(response) ? response : []);
       if (!Array.isArray(rows) || rows.length === 0) {
-        console.warn('[Hukuk Asistanı] Dosya listesi boş döndü — istek gövdesi (kriter alanları) doğrulanmalı. Ham yanıt:', response);
-        return;
+        console.warn('[Hukuk Asistanı] Dosya listesi boş döndü. Ham yanıt:', response);
+        return await fail('UYAP dosya listesi boş döndü; istek biçimi UYAP ile uyuşmuyor olabilir.');
       }
-      const dosyalar = rows.map(mapDosyaRow);
-      chrome.runtime.sendMessage({ type: 'SYNC_CASE_FILES', dosyalar }, (res) => {
-        if (!res?.ok) console.warn('[Hukuk Asistanı] Senkronizasyon başarısız:', res?.error);
-        else console.info(`[Hukuk Asistanı] ${res.data.synced} dosya senkronize edildi.`);
-      });
+      const dosyalar = rows.map(mapDosyaRow).filter((d) => d.uyap_dosya_no);
+      const res = await send({ type: 'SYNC_CASE_FILES', dosyalar });
+      if (!res?.ok) {
+        // Our own backend refused or is unreachable: nothing to report to it.
+        const message = res?.error || 'Hukuk Asistanı sunucusuna ulaşılamadı.';
+        await send({ type: 'RECORD_OUTCOME', outcome: { ok: false, message } });
+        return { ok: false, message };
+      }
+      const message = `${res.data.synced} dosya senkronize edildi.`;
+      console.info(`[Hukuk Asistanı] ${message}`);
+      await send({ type: 'RECORD_OUTCOME', outcome: { ok: true, message } });
+      return { ok: true, message };
     } catch (err) {
-      console.error('[Hukuk Asistanı] Dosya sorgulama başarısız:', err);
+      return await fail(err.message || 'UYAP verileri okunamadı.');
+    } finally {
+      running = false;
     }
   }
+
+  // The popup's "Şimdi senkronize et" button.
+  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message.type !== 'SYNC_NOW') return false;
+    syncDosyalar().then(sendResponse);
+    return true;
+  });
 
   // Re-check periodically rather than only on load — the SPA navigates
   // client-side (no full page reload) once the lawyer is inside the portal,
   // so document_idle alone won't catch every point where syncing is useful.
   setTimeout(syncDosyalar, 2000);
-  setInterval(syncDosyalar, 5 * 60 * 1000);
+  setInterval(syncDosyalar, SYNC_INTERVAL_MS);
 })();

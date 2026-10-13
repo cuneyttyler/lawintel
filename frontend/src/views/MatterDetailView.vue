@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
 import * as chatApi from '@/api/chat'
 import client from '@/api/client'
 import * as practiceApi from '@/api/practice'
-import type { CaseFile, Deadline, MatterDetail } from '@/api/types'
+import type { CaseFile, Deadline, Matter, MatterDetail } from '@/api/types'
 
 const props = defineProps<{ id: string }>()
 const router = useRouter()
@@ -18,6 +18,12 @@ const startingChat = ref(false)
 const editingNotes = ref(false)
 const notesDraft = ref('')
 
+// Merging this matter into another one the lawyer already keeps.
+const otherMatters = ref<Matter[]>([])
+const mergeTarget = ref('')
+const merging = ref(false)
+const mergeError = ref('')
+
 async function load() {
   loading.value = true
   try {
@@ -27,9 +33,29 @@ async function load() {
     if (matter.value.case_file) {
       const res = await client.get<CaseFile>(`/uyap/case-files/${matter.value.case_file}/`)
       caseFile.value = res.data
+      otherMatters.value = (await practiceApi.listMatters()).filter((m) => m.id !== props.id && !m.case_file)
     }
   } finally {
     loading.value = false
+  }
+}
+
+async function merge() {
+  const target = otherMatters.value.find((m) => m.id === mergeTarget.value)
+  if (!target || !matter.value) return
+  const question =
+    `"${matter.value.title}" dosyası "${target.title}" dosyasıyla birleştirilsin mi? ` +
+    'UYAP bağlantısı, görevler, bağlantılı kararlar, sohbetler ve notlar oraya taşınır; bu dosya silinir.'
+  if (!window.confirm(question)) return
+  merging.value = true
+  mergeError.value = ''
+  try {
+    await practiceApi.mergeMatter(props.id, target.id)
+    router.replace({ name: 'matter-detail', params: { id: target.id } })
+  } catch {
+    mergeError.value = 'Dosyalar birleştirilemedi.'
+  } finally {
+    merging.value = false
   }
 }
 
@@ -55,6 +81,15 @@ const stageLabels: Record<string, string> = {
 }
 
 onMounted(load)
+// Going from one matter to another (after a merge, or from a notification)
+// reuses this component, so the route change has to trigger the reload.
+watch(() => props.id, () => {
+  caseFile.value = null
+  otherMatters.value = []
+  mergeTarget.value = ''
+  editingNotes.value = false
+  load()
+})
 </script>
 
 <template>
@@ -92,16 +127,70 @@ onMounted(load)
         <dl class="grid grid-cols-2 gap-2 text-sm">
           <div><dt class="text-xs" style="color: var(--color-text-muted)">Dosya No</dt><dd>{{ caseFile.uyap_dosya_no }}</dd></div>
           <div><dt class="text-xs" style="color: var(--color-text-muted)">Mahkeme</dt><dd>{{ caseFile.mahkeme }}</dd></div>
+          <div v-if="caseFile.dosya_turu">
+            <dt class="text-xs" style="color: var(--color-text-muted)">Dosya Türü</dt><dd>{{ caseFile.dosya_turu }}</dd>
+          </div>
+          <div>
+            <dt class="text-xs" style="color: var(--color-text-muted)">Son senkron</dt>
+            <dd>{{ new Date(caseFile.last_synced_at).toLocaleString('tr-TR') }}</dd>
+          </div>
         </dl>
+        <div v-if="caseFile.taraflar.length" class="mt-3">
+          <h3 class="mb-1 text-xs font-semibold" style="color: var(--color-text-muted)">Taraflar</h3>
+          <p v-for="(t, i) in caseFile.taraflar" :key="i" class="text-sm">
+            <span v-if="t.rol" style="color: var(--color-text-muted)">{{ t.rol }}:</span> {{ t.ad }}
+          </p>
+        </div>
         <div v-if="caseFile.hearings.length" class="mt-3">
           <h3 class="mb-1 text-xs font-semibold" style="color: var(--color-text-muted)">Duruşmalar</h3>
           <p v-for="h in caseFile.hearings" :key="h.id" class="text-sm">
-            {{ new Date(h.hearing_date).toLocaleString('tr-TR') }} — {{ h.note }}
+            {{ new Date(h.hearing_date).toLocaleString('tr-TR') }}<template v-if="h.note"> — {{ h.note }}</template>
+          </p>
+        </div>
+        <div v-if="caseFile.events.length" class="mt-3">
+          <h3 class="mb-1 text-xs font-semibold" style="color: var(--color-text-muted)">Safahat</h3>
+          <p v-for="e in caseFile.events" :key="e.id" class="text-sm">
+            <span style="color: var(--color-text-muted)">
+              {{ e.event_date ? new Date(e.event_date).toLocaleDateString('tr-TR') : '—' }}
+            </span>
+            {{ e.description }}
           </p>
         </div>
         <div v-if="caseFile.synced_documents.length" class="mt-3">
           <h3 class="mb-1 text-xs font-semibold" style="color: var(--color-text-muted)">Senkronize Evrak</h3>
-          <p v-for="d in caseFile.synced_documents" :key="d.id" class="text-sm">{{ d.title }}</p>
+          <p v-for="d in caseFile.synced_documents" :key="d.id" class="text-sm">
+            {{ d.title }}
+            <span v-if="!d.has_text" class="text-xs" style="color: var(--color-text-muted)" title="Bu evrakın metni okunamadı; AI Sohbet onu kaynak olarak kullanamaz.">
+              (metin yok)
+            </span>
+          </p>
+        </div>
+
+        <div v-if="otherMatters.length" class="mt-4 border-t pt-3" style="border-color: var(--color-border)">
+          <label for="merge-target" class="mb-1 block text-xs font-semibold" style="color: var(--color-text-muted)">
+            Bu dava için zaten bir dosyanız var mı? Birleştirin:
+          </label>
+          <div class="flex flex-wrap gap-2">
+            <select
+              id="merge-target"
+              v-model="mergeTarget"
+              class="min-w-0 flex-1 rounded-lg border px-2 py-1.5 text-sm"
+              style="border-color: var(--color-border); background: var(--color-bg)"
+            >
+              <option value="" disabled>Dosya seçin</option>
+              <option v-for="m in otherMatters" :key="m.id" :value="m.id">{{ m.title }}</option>
+            </select>
+            <button
+              type="button"
+              class="rounded-lg border px-3 py-1.5 text-sm disabled:opacity-50"
+              style="border-color: var(--color-border)"
+              :disabled="!mergeTarget || merging"
+              @click="merge"
+            >
+              Birleştir
+            </button>
+          </div>
+          <p v-if="mergeError" class="mt-1 text-xs" style="color: var(--color-danger)">{{ mergeError }}</p>
         </div>
       </section>
 

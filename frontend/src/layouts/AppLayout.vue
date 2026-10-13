@@ -1,11 +1,24 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 
 import { useAuthStore } from '@/stores/auth'
+import { useNotificationStore } from '@/stores/notifications'
 
 const auth = useAuthStore()
+const notifications = useNotificationStore()
 const router = useRouter()
+
+// The unread badge: checked on load and every couple of minutes after, which
+// is about how often the extension syncs.
+let notificationTimer: ReturnType<typeof setInterval> | null = null
+onMounted(() => {
+  notifications.refresh()
+  notificationTimer = setInterval(notifications.refresh, 120_000)
+})
+onUnmounted(() => {
+  if (notificationTimer) clearInterval(notificationTimer)
+})
 
 const initials = computed(() => {
   const u = auth.user
@@ -82,6 +95,26 @@ function isActive(item: (typeof navItems)[number], routeName: unknown) {
         >
           <span>🛠️</span>
           <span>Admin Paneli</span>
+        </router-link>
+        <router-link
+          to="/bildirimler"
+          class="mb-1 flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium"
+          :style="
+            $route.name === 'notifications'
+              ? `background: var(--color-primary); color: var(--color-primary-contrast)`
+              : `color: var(--color-text)`
+          "
+        >
+          <span>🔔</span>
+          <span>Bildirimler</span>
+          <span
+            v-if="notifications.unread > 0"
+            class="ml-auto rounded-full px-1.5 text-xs font-semibold"
+            style="background: var(--color-danger); color: white"
+            :aria-label="`${notifications.unread} okunmamış bildirim`"
+          >
+            {{ notifications.unread }}
+          </span>
         </router-link>
         <router-link
           to="/ayarlar"

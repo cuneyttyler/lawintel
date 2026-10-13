@@ -18,7 +18,14 @@ class UyapBridgeDevice(models.Model):
     name = models.CharField(max_length=100, blank=True)
     token_hash = models.CharField(max_length=64, unique=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    # Last time the extension reached us at all, whatever the outcome.
     last_sync_at = models.DateTimeField(null=True, blank=True)
+    # Last time a sync call stored data without error.
+    last_success_at = models.DateTimeField(null=True, blank=True)
+    # What went wrong most recently, as reported by the extension (UYAP
+    # changed, the session expired, ...). Cleared by the next success.
+    last_error = models.CharField(max_length=500, blank=True)
+    last_error_at = models.DateTimeField(null=True, blank=True)
     revoked_at = models.DateTimeField(null=True, blank=True)
 
     @staticmethod
@@ -64,12 +71,33 @@ class CaseFile(models.Model):
 class CaseHearing(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     case_file = models.ForeignKey(CaseFile, on_delete=models.CASCADE, related_name='hearings')
+    # UYAP's own id for the hearing, when the extension can supply one. It
+    # is what lets a rescheduled hearing be recognised as the same hearing
+    # with a new date rather than one hearing removed and another added.
+    uyap_hearing_id = models.CharField(max_length=100, blank=True)
     hearing_date = models.DateTimeField()
     note = models.CharField(max_length=255, blank=True)
     source = models.CharField(max_length=20, default='uyap')  # 'uyap' | 'manual'
 
     class Meta:
         ordering = ['hearing_date']
+
+
+class CaseEvent(models.Model):
+    """One line of a dosya's safahat (procedural history): what happened
+    and when. Replaced wholesale on each sync — UYAP is the record, and
+    its history lines carry no stable id to match on."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    case_file = models.ForeignKey(CaseFile, on_delete=models.CASCADE, related_name='events')
+    event_date = models.DateTimeField(null=True, blank=True)
+    description = models.CharField(max_length=500)
+
+    class Meta:
+        ordering = ['-event_date']
+
+    def __str__(self):
+        return self.description
 
 
 class CaseDocumentSync(models.Model):

@@ -41,6 +41,12 @@ export async function updateMatter(id: string, payload: Partial<Pick<Matter, 'ti
   return res.data
 }
 
+/** Folds matter `id` into matter `into` (dosya, tasks, links, chats, notes) and deletes it. */
+export async function mergeMatter(id: string, into: string) {
+  const res = await client.post<MatterDetail>(`/practice/matters/${id}/merge/`, { into })
+  return res.data
+}
+
 export async function deleteMatter(id: string) {
   await client.delete(`/practice/matters/${id}/`)
 }

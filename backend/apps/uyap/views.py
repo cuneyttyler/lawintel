@@ -4,8 +4,9 @@ from rest_framework import permissions, viewsets
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from . import sync
 from .authentication import DeviceTokenAuthentication
-from .models import CaseDocumentSync, CaseFile, CaseHearing, UyapBridgeDevice
+from .models import CaseFile, UyapBridgeDevice
 from .serializers import CaseFileSerializer, UyapBridgeDeviceSerializer
 
 
@@ -49,69 +50,91 @@ class CaseFileViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = CaseFileSerializer
 
     def get_queryset(self):
-        return CaseFile.objects.filter(owner=self.request.user).prefetch_related('hearings', 'synced_documents')
+        return CaseFile.objects.filter(owner=self.request.user).prefetch_related(
+            'hearings', 'synced_documents', 'events',
+        )
 
 
-class SyncCaseFilesView(APIView):
-    """POST /api/v1/uyap/sync/case-files/ — the extension's main sync call.
-    Device-token authenticated only (technical.md §12.3); idempotent upsert
-    keyed by uyap_dosya_no so the extension can just re-push everything it
-    sees on every page load with no diffing logic of its own."""
+class IsPairedDevice(permissions.BasePermission):
+    """The request was authenticated by a device token, not merely by some
+    logged-in user: these endpoints act on the device as well as the user."""
+
+    def has_permission(self, request, view):
+        return isinstance(request.auth, UyapBridgeDevice)
+
+
+class _SyncView(APIView):
+    """Base for the extension's endpoints: device-token authenticated only
+    (technical.md §12.3), and every successful call marks the device as
+    working. All of them are idempotent — the extension re-pushes whatever
+    it currently sees, with no diffing of its own (apps.uyap.sync)."""
 
     authentication_classes = [DeviceTokenAuthentication]
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [IsPairedDevice]
+
+    def case_file(self, request, case_file_id) -> CaseFile:
+        return get_object_or_404(CaseFile, id=case_file_id, owner=request.user)
+
+    def ok(self, request, payload: dict) -> Response:
+        sync.record_success(request.auth)
+        return Response(payload, status=200)
+
+
+class SyncCaseFilesView(_SyncView):
+    """POST /uyap/sync/case-files/ — the dosya list. A dosya seen for the
+    first time also gets a matter."""
 
     def post(self, request):
-        dosyalar = request.data.get('dosyalar') or []
-        synced_ids = []
-        for item in dosyalar:
-            dosya_no = item.get('uyap_dosya_no')
-            if not dosya_no:
-                continue
-            case_file, _ = CaseFile.objects.update_or_create(
-                owner=request.user, uyap_dosya_no=dosya_no,
-                defaults={
-                    'mahkeme': item.get('mahkeme', ''),
-                    'dosya_turu': item.get('dosya_turu', ''),
-                    'taraflar': item.get('taraflar', []),
-                    'raw_payload': item.get('raw_payload', {}),
-                },
-            )
-            synced_ids.append(str(case_file.id))
-        return Response({'synced': len(synced_ids), 'case_file_ids': synced_ids}, status=200)
+        case_files = sync.sync_case_files(request.user, request.data.get('dosyalar') or [])
+        return self.ok(request, {
+            'synced': len(case_files), 'case_file_ids': [str(c.id) for c in case_files],
+            # dosya no -> our id, so the extension can address the per-dosya endpoints
+            'case_files': {c.uyap_dosya_no: str(c.id) for c in case_files},
+        })
 
 
-class SyncCaseHearingsView(APIView):
-    authentication_classes = [DeviceTokenAuthentication]
-    permission_classes = [permissions.IsAuthenticated]
+class SyncCasePartiesView(_SyncView):
+    def post(self, request, case_file_id):
+        count = sync.sync_parties(self.case_file(request, case_file_id), request.data.get('parties') or [])
+        return self.ok(request, {'synced': count})
+
+
+class SyncCaseHearingsView(_SyncView):
+    """Hearings, and the task each one gets in Görevler."""
 
     def post(self, request, case_file_id):
-        case_file = get_object_or_404(CaseFile, id=case_file_id, owner=request.user)
-        hearings = request.data.get('hearings') or []
-        # Replace-all for UYAP-sourced rows; manually-added hearings are left alone.
-        case_file.hearings.filter(source='uyap').delete()
-        CaseHearing.objects.bulk_create([
-            CaseHearing(case_file=case_file, hearing_date=h['hearing_date'], note=h.get('note', ''), source='uyap')
-            for h in hearings if h.get('hearing_date')
-        ])
-        return Response({'synced': len(hearings)}, status=200)
+        return self.ok(request, sync.sync_hearings(
+            self.case_file(request, case_file_id), request.data.get('hearings') or [],
+        ))
 
 
-class SyncCaseDocumentsView(APIView):
-    authentication_classes = [DeviceTokenAuthentication]
-    permission_classes = [permissions.IsAuthenticated]
+class SyncCaseEventsView(_SyncView):
+    def post(self, request, case_file_id):
+        count = sync.sync_events(self.case_file(request, case_file_id), request.data.get('events') or [])
+        return self.ok(request, {'synced': count})
+
+
+class SyncCaseDocumentsView(_SyncView):
+    """Documents: each as plain `full_text`, or as the UDF file itself in
+    `udf_base64`. A document seen for the first time raises a notification."""
 
     def post(self, request, case_file_id):
-        case_file = get_object_or_404(CaseFile, id=case_file_id, owner=request.user)
-        documents = request.data.get('documents') or []
-        synced = 0
-        for doc in documents:
-            evrak_id = doc.get('uyap_evrak_id')
-            if not evrak_id:
-                continue
-            CaseDocumentSync.objects.update_or_create(
-                case_file=case_file, uyap_evrak_id=evrak_id,
-                defaults={'title': doc.get('title', ''), 'full_text': doc.get('full_text', '')},
-            )
-            synced += 1
-        return Response({'synced': synced}, status=200)
+        return self.ok(request, sync.sync_documents(
+            self.case_file(request, case_file_id), request.data.get('documents') or [],
+        ))
+
+
+class SyncStatusView(APIView):
+    """POST /uyap/sync/status/ — the extension reports that it could not
+    read UYAP. Shown under Ayarlar → UYAP Bağlantısı, and the lawyer is
+    notified (at most once a day)."""
+
+    authentication_classes = [DeviceTokenAuthentication]
+    permission_classes = [IsPairedDevice]
+
+    def post(self, request):
+        error = str(request.data.get('error') or '').strip()
+        if not error:
+            return Response({'detail': 'error alanı zorunludur.'}, status=400)
+        sync.record_error(request.auth, error)
+        return Response(status=204)

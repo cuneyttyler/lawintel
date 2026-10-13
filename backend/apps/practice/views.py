@@ -1,10 +1,14 @@
+import uuid
 from datetime import datetime, timedelta
 
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from rest_framework import permissions, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
+
+from apps.rag.models import ChatSession
 
 from . import calculators
 from .calculators import Bracket
@@ -35,6 +39,44 @@ class MatterViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(owner=self.request.user)
+
+    @action(detail=True, methods=['post'])
+    def merge(self, request, pk=None):
+        """Folds this matter into another of the user's matters and deletes
+        it. For the matter created automatically when a UYAP dosya is first
+        synced, when the lawyer already keeps a matter for that case: the
+        dosya, tasks, linked decisions, chats and notes all move across."""
+        source = self.get_object()
+        target = Matter.objects.filter(owner=request.user, id=request.data.get('into') or None).first() \
+            if _is_uuid(request.data.get('into')) else None
+        if target is None or target.id == source.id:
+            return Response({'into': ['Geçersiz değer - obje bulunamadı.']}, status=400)
+        if source.case_file_id and target.case_file_id and source.case_file_id != target.case_file_id:
+            return Response({'into': ['Hedef dosya zaten başka bir UYAP dosyasına bağlı.']}, status=400)
+
+        with transaction.atomic():
+            if source.case_file_id and not target.case_file_id:
+                target.case_file_id = source.case_file_id
+            if source.notes.strip():
+                target.notes = f'{target.notes}\n\n{source.notes}'.strip()
+            if not target.client_name:
+                target.client_name = source.client_name
+            target.save()
+
+            source.deadlines.update(matter=target)
+            already_linked = set(target.links.exclude(document=None).values_list('document_id', flat=True))
+            source.links.exclude(document_id__in=already_linked).update(matter=target)
+            ChatSession.objects.filter(scope_matter=source).update(scope_matter=target)
+            source.delete()   # takes any duplicate links with it
+        return Response(MatterDetailSerializer(target, context=self.get_serializer_context()).data)
+
+
+def _is_uuid(value) -> bool:
+    try:
+        uuid.UUID(str(value))
+    except (ValueError, TypeError):
+        return False
+    return True
 
 
 class MatterLinkViewSet(viewsets.ModelViewSet):

@@ -25,6 +25,7 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 
 - Left nav with seven items (Karar Arama, Mevzuat Arama, AI Sohbet, Dosyalarım, Kütüphane, Görevler, Hesaplama Araçları), plus Admin Paneli (staff only) and Ayarlar.
 - Active-item highlighting. "Dosyalarım" stays active on the matter detail page.
+- **Bildirimler** entry with a red badge showing the number of unread notifications, refreshed every two minutes.
 - User footer showing an initials avatar, email and tier label (Ücretsiz / Pro / Kurumsal).
 - `/` redirects to `/arama`.
 
@@ -101,9 +102,11 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 - **Create matter**: title is required, client is optional.
 - **Move stage** via the dropdown on the card.
 - **UYAP badge** on matters linked to a synced case file, and a hint text when there are none.
+- **Automatic matters**: a UYAP dosya synced for the first time appears as a matter titled with its court and dosya number, in the "Duruşma Bekleniyor" column.
 - **Matter detail**:
   - stage badge, title and client;
-  - UYAP block (dosya no, mahkeme, hearings, synced documents) when linked;
+  - UYAP block when linked: dosya no, court, dosya type, last sync time, parties, hearings, procedural history (safahat) and synced documents, with "(metin yok)" beside a document whose text could not be read;
+  - a control in that block to merge this matter into another of the user's matters that has no UYAP dosya: the dosya, tasks, linked decisions, chats and notes move there and this matter is deleted, after confirmation;
   - deadlines for this matter, with a "Tümünü gör" link;
   - notes, with edit and save;
   - linked decisions;
@@ -120,6 +123,7 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 ## 9. Görevler (`/gorevler`)
 
 - Deadline list sorted by due date, showing "N gün kaldı / N gün geçti", the matter name, and `kural` / `UYAP` source badges.
+- **UYAP hearings**: each synced hearing is a task with the `UYAP` badge, titled with the court, dosya number and hearing note. It moves when the hearing is rescheduled in UYAP (and becomes pending again if it had been ticked off), and disappears when UYAP no longer lists the hearing.
 - Filter: Bekleyenler / Tümü.
 - **Manual task**: title, date and an optional matter.
 - **Rule-based deadline**: pick a rule and a base date, with an optional matter. The due date is the base date plus the rule's days, and the rule description appears under the form.
@@ -140,8 +144,17 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 - Default AI response mode: save, with a "Kaydedildi ✓" confirmation.
 - **UYAP Bağlantısı**:
   - create a device token, shown once with a "Kapat" button;
-  - device list with last-sync time;
+  - device list with the last successful sync and the number of synced dosyalar;
+  - a red "Senkronizasyon çalışmıyor" line with the reason when the extension last failed to read UYAP, cleared by the next successful sync;
   - revoke ("İptal et"). A revoked device disappears from the list and its token stops working.
+
+## 11a. Bildirimler (`/bildirimler`)
+
+- List of notifications, newest first, unread ones marked "● yeni" and read ones dimmed.
+- Three kinds: a new document in a synced UYAP file (one notification per sync, listing the documents; none for the first sync of a dosya), a rescheduled hearing (old and new date), and a sync problem (at most one a day).
+- Clicking a notification marks it read and opens what it is about: the matter, or Ayarlar for a sync problem.
+- "Tümünü okundu say".
+- Empty state message.
 
 ## 12. Admin Paneli (staff only)
 
@@ -179,12 +192,18 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 
 Source: [extension/](../extension/)
 
-- **Popup**: paste the device token and optionally an API address, save, and see a "Bağlı" status.
-- **Content script** on `avukat.uyap.gov.tr`: reads the UYAP session and pulls the case-file list 2 seconds after load and every 5 minutes. The extension's own README says the request body and field mapping are unverified against a real UYAP session.
+- **Popup**: paste the device token (the API address is under "Gelişmiş"), save, and see a "Bağlı" status.
+- **"Şimdi senkronize et"** in the popup, with the outcome of the last attempt and its time shown beneath. It asks for a UYAP tab to be open, or refreshed, when it cannot reach one.
+- **Content script** on `avukat.uyap.gov.tr`: reads the UYAP session and pulls the case-file list 2 seconds after load and every 5 minutes. The request body and field mapping are unverified against a real UYAP session, and the per-dosya calls (parties, hearings, history, documents) are not made at all yet.
+- **Failure reporting**: when the content script cannot read UYAP it logs the full response, shows the reason in the popup, and reports it to the app. A lawyer who is simply not logged in to UYAP is not reported as a failure.
+- **Production build**: `node extension/build.mjs https://<api>/api/v1` writes `extension/dist/` with that address built in and permissions for UYAP and that host only.
 - **Sync endpoints** (device-token auth):
-  - `POST /uyap/sync/case-files/`: idempotent upsert by dosya no;
-  - `POST /uyap/sync/case-files/<id>/hearings/`: replace-all for UYAP-sourced rows;
-  - `POST /uyap/sync/case-files/<id>/documents/`: upsert by evrak id.
+  - `POST /uyap/sync/case-files/`: idempotent upsert by dosya no; creates a matter for a new dosya; returns our id for each dosya number;
+  - `POST /uyap/sync/case-files/<id>/parties/`: replaces the party list;
+  - `POST /uyap/sync/case-files/<id>/hearings/`: brings UYAP-sourced hearings and their tasks in line with the payload; hearings added by hand are untouched;
+  - `POST /uyap/sync/case-files/<id>/events/`: replaces the procedural history;
+  - `POST /uyap/sync/case-files/<id>/documents/`: upsert by evrak id, text as `full_text` or the UDF file as `udf_base64`;
+  - `POST /uyap/sync/status/`: the extension reports that it could not read UYAP.
 - A revoked or invalid token is rejected, and each sync updates the device's last-sync time.
 
 ## 14. Backend-only features (no UI, test via the API)
@@ -193,6 +212,7 @@ Source: [extension/](../extension/)
 - **Link a document to a matter**: `POST /practice/matter-links/`. This is the only way "Bağlantılı Kararlar" gets populated.
 - **Library**: setting note, tags or folder on save; renaming and deleting folders; nested folders.
 - **Matter**: delete, and edit title or client.
+- **Notifications**: `GET /notifications/` (with an `unread` count), `POST /notifications/<id>/read/`, `POST /notifications/read_all/`.
 - **Chat session**: rename and delete.
 - **Deadline**: edit, delete and custom reminder offsets. Offsets are stored only; nothing sends reminders.
 - **Paginated search**: `GET /documents/`, the non-streaming variant.
@@ -209,5 +229,5 @@ Source: [extension/](../extension/)
 
 ## Known gaps
 
-- **UYAP hearings never become tasks.** No code creates deadlines from synced hearings, so the `UYAP` badge can only appear on a row made in Django admin. Hearings do show on the matter page.
-- **The extension only sends the case-file list.** The hearings and documents sync endpoints work, but nothing in the content script calls them. Exercise them with curl or the `seed_demo_uyap_data` command.
+- **The extension has never been shown to read UYAP.** Its one UYAP call is written from the portal's code, not from a captured request, and it makes none of the per-dosya calls. Everything downstream of it (matters, hearing tasks, notifications, document text, chat over a matter) works and is tested by pushing data to the sync API directly; `seed_demo_uyap_data` does the same for a demo.
+- **Notifications are in-app only.** No e-mail is sent for them, or for deadline reminders.

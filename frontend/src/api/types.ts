@@ -246,8 +246,16 @@ export interface UyapBridgeDevice {
   id: string
   name: string
   created_at: string
+  /** Last time the extension reached us at all. */
   last_sync_at: string | null
+  /** Last time a sync stored data without error. */
+  last_success_at: string | null
+  /** What went wrong most recently; empty once a sync has succeeded again. */
+  last_error: string
+  last_error_at: string | null
   revoked_at: string | null
+  /** How many UYAP dosyalar are synced for this account. */
+  synced_case_files: number
 }
 
 export interface UyapBridgeDeviceCreated extends UyapBridgeDevice {
@@ -266,6 +274,8 @@ export interface CaseDocumentSync {
   uyap_evrak_id: string
   title: string
   fetched_at: string
+  /** False when the document was synced without readable text. */
+  has_text: boolean
 }
 
 export interface CaseFile {
@@ -273,8 +283,10 @@ export interface CaseFile {
   uyap_dosya_no: string
   mahkeme: string
   dosya_turu: string
-  taraflar: Record<string, string>[]
+  taraflar: { rol: string; ad: string }[]
   last_synced_at: string
   hearings: CaseHearing[]
+  /** Safahat: the procedural history, newest first. */
+  events: { id: string; event_date: string | null; description: string }[]
   synced_documents: CaseDocumentSync[]
 }

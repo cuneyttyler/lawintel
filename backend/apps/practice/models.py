@@ -141,6 +141,12 @@ class Deadline(models.Model):
     title = models.CharField(max_length=255)
     due_date = models.DateField()
     rule = models.ForeignKey(DeadlineRule, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    # Set on the task created for a synced UYAP hearing (source=AUTO). The
+    # task follows its hearing: rescheduled when the hearing is, removed
+    # when UYAP no longer lists it.
+    hearing = models.OneToOneField(
+        'uyap.CaseHearing', null=True, blank=True, on_delete=models.CASCADE, related_name='deadline',
+    )
     source = models.CharField(max_length=20, choices=Source.choices, default=Source.MANUAL)
     reminder_offsets = models.JSONField(default=list, blank=True)  # days-before, e.g. [30, 7, 1]
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)

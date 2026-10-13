@@ -25,7 +25,21 @@ The exact "kriter" (search criteria) fields `getDosyaListByKriter` expects in it
 1. Load unpacked (`chrome://extensions` → Developer mode → "Load unpacked" → this folder) while logged into a real UYAP Avukat Portal account.
 2. Open the browser console on `avukat.uyap.gov.tr` and watch for `[Hukuk Asistanı]` log lines.
 3. If `getDosyaListByKriter` errors or returns an empty/malformed list, the console error will show the real response — use it to correct the criteria body and the `mapDosyaRow()` field mapping in `content/uyap-api.js`.
-4. Once dosya sync works, extend the same `callGateway()` helper to `tarafvekil-service` and `safahat-service` for parties and hearings (currently only the dosya list is wired up).
+4. Once dosya sync works, extend the same `callGateway()` helper to parties, hearings, procedural history and documents. Only the dosya list is wired up; the backend endpoints and the `background.js` handlers for the rest already exist. `docs/uyap.md` lists the message each one expects.
+
+## What the popup does
+
+- Paste the device token and save. The API address is under "Gelişmiş" and only needs setting when the backend is not the built-in one.
+- "Şimdi senkronize et" runs a sync in the open UYAP tab and shows the result. The last attempt's time and outcome stay visible beneath.
+- When the content script cannot read UYAP, the reason is shown here, logged to the console with the full response, and reported to the app (Ayarlar → UYAP Bağlantısı, plus a notification). Not being logged in to UYAP is not reported as a failure.
+
+## Building for release
+
+```
+node extension/build.mjs https://<api host>/api/v1
+```
+
+Writes `extension/dist/` with that address built in and host permissions for UYAP and that host only. The source tree keeps the development hosts (localhost and the tunnel domains). Zip the contents of `dist/` to upload it.
 
 ## Pairing flow (unchanged, already solid)
 

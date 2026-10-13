@@ -70,9 +70,9 @@ class DeadlineSerializer(OwnedRelationsMixin, serializers.ModelSerializer):
         model = Deadline
         fields = [
             'id', 'matter', 'title', 'due_date', 'rule', 'rule_detail',
-            'source', 'reminder_offsets', 'status', 'created_at',
+            'source', 'reminder_offsets', 'status', 'hearing', 'created_at',
         ]
-        read_only_fields = ['id', 'source', 'created_at']
+        read_only_fields = ['id', 'source', 'hearing', 'created_at']
 
 
 class PetitionTemplateSerializer(serializers.ModelSerializer):

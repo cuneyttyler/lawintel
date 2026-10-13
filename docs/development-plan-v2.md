@@ -230,32 +230,42 @@ Found along the way:
 
 **Goal:** a published extension that syncs real case data correctly. The first task needs a lawyer with a UYAP account and blocks the rest of the extension work. The backend tasks do not depend on it.
 
+**Status:** everything on our side of the sync is built and tested (551 backend tests, 30 browser tests, the browser tests driving the sync API the way the extension does). **The extension still cannot be shown to read UYAP**: that part is unchanged and remains blocked on a lawyer with a real account.
+
 Blocked on a real session:
 
 - [ ] Capture the real request and response for the case-file list, following [uyap.md](uyap.md).
 - [ ] Correct the request body and `mapDosyaRow` in [uyap-api.js](../extension/content/uyap-api.js) from the capture.
-- [ ] Repeat the capture for parties, hearings, procedural history and documents, and add each call.
+- [ ] Repeat the capture for parties, hearings, procedural history and documents, and add each call. The content script deliberately does not make these calls yet; guessed code would only look finished.
+- [ ] Confirm `extract_udf_text` against a UDF file taken from a real session. It is written from the published description of the format and tested against a file built to that description.
 - [ ] Obtain the legal opinion on reading UYAP through an extension.
 
-Backend, can start now:
+Backend:
 
-- [ ] Add models for parties and procedural-history events, with sync endpoints ([uyap/views.py](../backend/apps/uyap/views.py)).
-- [ ] Link hearings to tasks: a hearing sync creates or updates a `Deadline` with source `auto`, keyed to the hearing so a changed date updates the existing task.
-- [ ] Create a `Matter` automatically for each new case file, with a merge action.
-- [ ] UDF text extraction for synced documents. This needs a short investigation of the format first.
-- [ ] A notification model and an in-app notification list; create a notification when a sync brings an unseen document.
-- [ ] Sync status per device: last sync time, files synced, last error.
-- [ ] Failure alerting when sync error rates rise.
+- [x] Sync endpoints for parties and procedural history, alongside the existing ones ([uyap/sync.py](../backend/apps/uyap/sync.py), [uyap/views.py](../backend/apps/uyap/views.py)).
+- [x] Hearings become tasks: each synced hearing has a task in Görevler with source `auto`. With UYAP's hearing id, a changed date moves the same task and notifies the lawyer; a hearing no longer listed removes its task.
+- [x] A matter is created automatically for each newly synced dosya, and `POST /practice/matters/<id>/merge/` folds it into a matter the lawyer already keeps.
+- [x] UDF text extraction for documents sent as files (`udf_base64`).
+- [x] Notifications: a model, an API, a page and an unread badge. Raised for a new document in a synced file (not on the first sync of a dosya), a rescheduled hearing, and a sync problem (at most once a day).
+- [x] Sync status per device: last success, last error, number of dosyalar; the extension reports failures to `POST /uyap/sync/status/`.
+- [ ] Alerting us (not the user) when sync error rates rise. Belongs with monitoring in Phase 7.
+- [ ] E-mail for new-document notifications. Belongs with e-mail in Phase 7.
 
 Extension:
 
-- [ ] A "sync now" button and a visible status in the popup.
-- [ ] Production build: production API address, development hosts removed from [manifest.json](../extension/manifest.json), version bump.
-- [ ] Privacy policy and Chrome Web Store listing. Then Edge and Firefox builds.
+- [x] A "Şimdi senkronize et" button and the last sync's outcome in the popup; failures are shown there, logged, and reported to the app.
+- [x] Production build script ([build.mjs](../extension/build.mjs)): builds in the production API address and strips every host permission except UYAP and that API.
+- [ ] Privacy policy and Chrome Web Store listing, then Edge and Firefox builds. Waits for the legal opinion.
+- [ ] Load the rebuilt popup and content script in a real browser. The scripts pass a syntax check and the build was run, but nobody has loaded this version in Chrome.
 
 Frontend:
 
-- [ ] Sync status under Ayarlar → UYAP Bağlantısı; parties and procedural history on the matter page; the notification list.
+- [x] Sync status under Ayarlar → UYAP Bağlantısı; parties, procedural history and a merge control on the matter page; the notifications page and badge.
+
+Found along the way:
+
+- **The matter page did not reload when moving from one matter to another**, so it kept showing the previous matter. Found by the merge test; fixed.
+- **The sync endpoints accepted any authenticated request object**, relying on the authentication class alone. They now also require that the request was authenticated by a device token.
 
 **Finished when:** three lawyers with real accounts have synced and confirmed the data matches UYAP, and a hearing date changed in UYAP updates the task after the next sync.
 

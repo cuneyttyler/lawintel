@@ -10,7 +10,12 @@
       label { display: block; margin: 12px 0 4px; font-weight: 600; }
       input { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid #ccc; border-radius: 6px; }
       button { margin-top: 12px; width: 100%; padding: 8px; border: none; border-radius: 6px; background: #1e3a5f; color: white; font-weight: 600; cursor: pointer; }
-      #status { margin-top: 10px; font-size: 12px; }
+      button.secondary { background: white; color: #1e3a5f; border: 1px solid #1e3a5f; }
+      button:disabled { opacity: 0.5; cursor: default; }
+      #status, #lastSync { margin-top: 10px; font-size: 12px; }
+      #lastSync { padding-top: 10px; border-top: 1px solid #eee; color: #6b6b74; }
+      details { margin-top: 8px; }
+      summary { font-size: 12px; color: #6b6b74; cursor: pointer; }
     </style>
   </head>
   <body>
@@ -18,14 +23,19 @@
     <p>
       Hukuk Asistanı hesabınızda <strong>Ayarlar → UYAP Bağlantısı</strong> üzerinden bir cihaz
       token'ı oluşturun ve buraya yapıştırın. Bu eklenti UYAP'a hiçbir şey yazmaz, e-imzanıza
-      erişmez, sadece zaten görüntülediğiniz sayfalardaki dosya bilgilerini okur.
+      erişmez, sadece UYAP Avukat Portal'da zaten erişebildiğiniz dosya bilgilerini okur.
     </p>
-    <label for="apiBase">API Adresi</label>
-    <input id="apiBase" placeholder="http://127.0.0.1:5001/api/v1" />
     <label for="token">Cihaz Token'ı</label>
-    <input id="token" placeholder="Hukuk Asistanı'ndan kopyaladığınız token" />
+    <input id="token" type="password" autocomplete="off" placeholder="Hukuk Asistanı'ndan kopyaladığınız token" />
+    <details id="advanced">
+      <summary>Gelişmiş</summary>
+      <label for="apiBase">API Adresi</label>
+      <input id="apiBase" />
+    </details>
     <button id="save">Kaydet</button>
-    <div id="status"></div>
+    <button id="syncNow" class="secondary">Şimdi senkronize et</button>
+    <div id="status" role="status"></div>
+    <div id="lastSync"></div>
     <script src="options.js"></script>
   </body>
 </html>

@@ -71,6 +71,11 @@ const router = createRouter({
           component: () => import('@/views/CalculatorsView.vue'),
         },
         {
+          path: 'bildirimler',
+          name: 'notifications',
+          component: () => import('@/views/NotificationsView.vue'),
+        },
+        {
           path: 'ayarlar',
           name: 'settings',
           component: () => import('@/views/SettingsView.vue'),

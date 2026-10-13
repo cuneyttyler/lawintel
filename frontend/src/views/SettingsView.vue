@@ -139,10 +139,19 @@ onMounted(loadDevices)
           class="flex items-center justify-between rounded-lg border px-3 py-2 text-sm"
           style="border-color: var(--color-border)"
         >
-          <div>
+          <div class="min-w-0">
             <div class="font-medium">{{ d.name }}</div>
             <div class="text-xs" style="color: var(--color-text-muted)">
-              {{ d.last_sync_at ? `Son senkron: ${new Date(d.last_sync_at).toLocaleString('tr-TR')}` : 'Henüz senkronize edilmedi' }}
+              <template v-if="d.last_success_at">
+                Son başarılı senkron: {{ new Date(d.last_success_at).toLocaleString('tr-TR') }} ·
+                {{ d.synced_case_files }} dosya
+              </template>
+              <template v-else>Henüz senkronize edilmedi</template>
+            </div>
+            <div v-if="d.last_error" class="mt-1 text-xs" style="color: var(--color-danger)" role="alert">
+              ⚠️ Senkronizasyon çalışmıyor
+              <template v-if="d.last_error_at">({{ new Date(d.last_error_at).toLocaleString('tr-TR') }})</template>:
+              {{ d.last_error }}
             </div>
           </div>
           <button class="text-xs" style="color: var(--color-danger)" @click="revoke(d.id)">İptal et</button>

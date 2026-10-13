@@ -83,7 +83,7 @@ backend/     Django + DRF
   config/    settings (base / development / test / production), Celery, URLs
   tests/     pytest suite and shared factories
 frontend/    Vue 3 + TypeScript + Vite + Pinia + Tailwind
-extension/   UYAP bridge browser extension (Manifest V3)
+extension/   UYAP bridge browser extension (Manifest V3); build.mjs makes the release build
 docs/        product, planning and reference documents
 scripts/     tunnel helpers
 ```

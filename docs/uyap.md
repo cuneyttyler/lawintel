@@ -13,14 +13,18 @@ cd backend
 ./venv/Scripts/python.exe manage.py seed_demo_uyap_data --email <user-email>
 ```
 
-Seeds one demo `CaseFile` (clearly labeled `[DEMO]`), a hearing 21 days out, two
-synced documents, and a linked `Matter` for that user. Log in as that user and check:
+Pushes one demo dosya (clearly labeled `[DEMO]`) through the same functions a real sync
+calls: two parties, a hearing 21 days out, three lines of procedural history and two
+documents. Log in as that user and check:
 
 - **Dosyalarım** — the demo matter appears
-- The matter's page shows the demo hearing under "Duruşmalar". It does not appear under **Görevler**:
-  synced hearings do not become tasks yet (development-plan-v2.md, Phase 5)
-- Open the matter — the two synced documents are there, and matter-scoped chat can
-  answer questions grounded in them
+- **Görevler** — the hearing is listed as a task with the `UYAP` badge
+- Open the matter — parties, hearing, safahat and the two documents are there, and
+  matter-scoped chat can answer questions grounded in the documents
+
+The browser tests (`make e2e`, `frontend/e2e/uyap.spec.ts`) cover the same ground and more:
+pairing a device, a rescheduled hearing moving its task, new-document and sync-problem
+notifications, merging matters, and revoking the device.
 
 If this works, the whole pipeline from `CaseDocumentSync` → matter workspace →
 deadlines → chat is proven. Anything that breaks after this point is specific to
@@ -87,8 +91,24 @@ live client case data; treat it with the same confidentiality as any other
 privileged material.
 
 Once the case-file list is confirmed working, repeat the same capture-and-fix
-loop for `tarafvekil-service` (parties) and `safahat-service` (hearings) —
-`content/uyap-api.js` only has the dosya list wired up so far.
+loop for parties (`tarafvekil-service`), procedural history (`safahat-service`),
+hearings and documents. `content/uyap-api.js` only makes the dosya-list call; the
+others are deliberately not written until there is a capture to write them from.
+Our side is ready for them. For each dosya, send to `background.js`:
+
+| Message | Payload | Backend endpoint |
+|---|---|---|
+| `SYNC_PARTIES` | `caseFileId`, `parties: [{rol, ad}]` | `/uyap/sync/case-files/<id>/parties/` |
+| `SYNC_HEARINGS` | `caseFileId`, `hearings: [{uyap_hearing_id, hearing_date, note}]` | `…/hearings/` |
+| `SYNC_EVENTS` | `caseFileId`, `events: [{event_date, description}]` | `…/events/` |
+| `SYNC_DOCUMENTS` | `caseFileId`, `documents: [{uyap_evrak_id, title, full_text or udf_base64}]` | `…/documents/` |
+
+`caseFileId` comes from the `SYNC_CASE_FILES` response, whose `case_files` maps each
+dosya number to our id. Dates are ISO 8601. Send `uyap_hearing_id` if UYAP has one:
+it is what lets a rescheduled hearing move its task instead of replacing it. A
+document can be sent as plain text or as the UDF file itself, base64-encoded; the
+UDF reader was written from the format's description and should be checked against
+a real file as part of this work.
 
 ### Once the field mapping is fixed: testing the actual extension
 
@@ -97,14 +117,15 @@ loop for `tarafvekil-service` (parties) and `safahat-service` (hearings) —
    script change — Chrome doesn't hot-reload unpacked extensions.)
 2. In the app, generate a device token: **Ayarlar → UYAP Bağlantısı**. Shown
    once — copy it immediately.
-3. Click the extension icon → paste in:
-   - **API base URL**: the current backend URL + `/api/v1` (see note on tunnel
-     URLs below)
-   - **Device token**: from step 2
-4. Go to `avukat.uyap.gov.tr`, log in, open the DevTools console, watch for
-   `[Hukuk Asistanı]` log lines. The script fails loudly on purpose — any
-   error logs the full real response body, which is exactly the same signal
-   the network-capture step above collects manually.
+3. Click the extension icon → paste in the **device token** from step 2. If the
+   backend is not at `http://127.0.0.1:5001`, open **Gelişmiş** and set the API
+   address to the current backend URL + `/api/v1` (see the note on tunnel URLs below).
+4. Go to `avukat.uyap.gov.tr`, log in, then click the extension icon and press
+   **Şimdi senkronize et**. The popup shows what happened. For the detail, open the
+   DevTools console and look for `[Hukuk Asistanı]` lines: any error logs the full
+   real response body, which is the same signal the network-capture step above
+   collects by hand. A failure is also reported to the app, where it appears under
+   **Ayarlar → UYAP Bağlantısı** and as a notification.
 5. If dosya sync succeeds, `background.js` pushes it to
    `POST /api/v1/uyap/sync/case-files/` — check **Dosyalarım** in the app to
    confirm it landed.

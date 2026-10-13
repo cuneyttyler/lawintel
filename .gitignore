@@ -9,3 +9,6 @@ backend/.cache/
 
 # One-off saved copy of a rendered Django admin page, kept locally for debugging
 admin_index_debug.html
+
+# Built by extension/build.mjs
+extension/dist/
