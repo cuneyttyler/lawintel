@@ -1,14 +1,17 @@
 """
-Django settings for config project.
+Settings shared by every environment. Never used directly — import through
+config.settings.development / .test / .production, which each set the
+handful of things that differ.
 """
 
 import os
 from datetime import timedelta
 from pathlib import Path
 
+import dj_database_url
 from dotenv import load_dotenv
 
-BASE_DIR = Path(__file__).resolve().parent.parent
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
 load_dotenv(BASE_DIR / '.env')
 
 SECRET_KEY = os.environ.get('DJANGO_SECRET_KEY', 'django-insecure-dev-only-change-me')
@@ -76,15 +79,27 @@ TEMPLATES = [
 WSGI_APPLICATION = 'config.wsgi.application'
 
 # Database
-# SQLite for this MVP dev slice. technical.md §2/§13 specifies Postgres+pgvector
-# for production — swap DATABASES here when that's provisioned; models already
-# use UUID PKs and a JSON embedding placeholder so the migration path is clean.
+# PostgreSQL everywhere (development-plan-v2.md §2) — full-text and vector
+# search at corpus scale need it, and running tests on a different engine
+# than production hides exactly the bugs worth catching. The default points
+# at the `postgres` service in the root docker-compose.yml.
 DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
-    }
+    'default': dj_database_url.config(
+        env='DATABASE_URL',
+        default='postgres://lawintel:lawintel@127.0.0.1:5433/lawintel',
+        conn_max_age=60,
+    )
 }
+
+# --- Background jobs (Celery) ---
+# Broker default matches the `redis` service in docker-compose.yml.
+
+CELERY_BROKER_URL = os.environ.get('CELERY_BROKER_URL', 'redis://127.0.0.1:6380/0')
+CELERY_RESULT_BACKEND = os.environ.get('CELERY_RESULT_BACKEND', CELERY_BROKER_URL)
+CELERY_TIMEZONE = 'Europe/Istanbul'
+CELERY_TASK_ACKS_LATE = True
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 
 AUTH_USER_MODEL = 'accounts.User'
 

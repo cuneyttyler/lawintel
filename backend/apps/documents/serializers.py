@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import CitationLink, Document, DocumentChunk, LegislationArticle
+from .models import CitationLink, Document, LegislationArticle
 
 
 class DocumentListSerializer(serializers.ModelSerializer):

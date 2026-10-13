@@ -7,6 +7,7 @@ export interface SearchParams {
   source?: string
   doc_type?: string
   chamber?: string
+  norm_type?: string
   date_from?: string
   date_to?: string
   esas_no?: string

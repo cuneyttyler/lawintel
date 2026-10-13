@@ -1,8 +1,7 @@
-import json
 from datetime import date
 
 from django.db.models import QuerySet
-from django.http import StreamingHttpResponse
+from apps.api.sse import sse_response
 from rest_framework import generics, permissions
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -24,8 +23,6 @@ def _sort_newest(items):
     return sorted(items, key=lambda d: (d.decision_date or date.min, d.fetched_at), reverse=True)
 
 
-def _sse(event: dict) -> bytes:
-    return f'data: {json.dumps(event, ensure_ascii=False)}\n\n'.encode('utf-8')
 
 
 def _apply_filters(params):
@@ -179,7 +176,7 @@ class DocumentSearchStreamView(APIView):
             result = {'documents': qs, 'fallback': False, 'deep_search': False}
             for kind, payload in search_pipeline(qs, q, country=country, sort=sort, and_threshold=AND_SUFFICIENT_THRESHOLD):
                 if kind == 'progress':
-                    yield _sse({'type': 'progress', 'stage': payload})
+                    yield {'type': 'progress', 'stage': payload}
                 else:
                     result = payload
 
@@ -191,18 +188,15 @@ class DocumentSearchStreamView(APIView):
             documents = dedup_by_content_hash(documents)
 
             serializer = DocumentListSerializer(documents[:self.RESULT_LIMIT], many=True, context={'query': q})
-            yield _sse({
+            yield {
                 'type': 'results',
                 'results': serializer.data,
                 'count': len(documents),
                 'fallback': result['fallback'],
                 'deep_search': result['deep_search'],
-            })
+            }
 
-        response = StreamingHttpResponse(event_stream(), content_type='text/event-stream')
-        response['Cache-Control'] = 'no-cache'
-        response['X-Accel-Buffering'] = 'no'
-        return response
+        return sse_response(request, event_stream())
 
 
 class DocumentDetailView(generics.RetrieveAPIView):

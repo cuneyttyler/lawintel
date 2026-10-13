@@ -49,16 +49,25 @@ Phases are in dependency order. Section 4 says what can run side by side.
 
 **Goal:** a repository, a database and a job runner that the rest can be built on.
 
-- [ ] Review what should not be committed: `frontend/.env.cftunnel`, `frontend/.env.tunnel`, `admin_index_debug.html`, log and pid files. Update `.gitignore`.
-- [ ] Make the first commit and push to a remote. Rename `master` to `main`.
-- [ ] Add Docker Compose with PostgreSQL (with `pgvector`), Redis and an S3-compatible store.
-- [ ] Split [settings.py](../backend/config/settings.py) into base, development, test and production. Read every secret from the environment.
-- [ ] Switch the database to PostgreSQL. Run the existing migrations against it and fix anything SQLite-specific.
-- [ ] Add Celery and Celery Beat. Add a worker and a beat process to Compose and to the Makefile.
-- [ ] Move the web process to ASGI and confirm both streaming endpoints still stream.
-- [ ] Set up pytest with a first passing test, factories for `User`, `Source` and `Document`.
-- [ ] Add a CI workflow: lint, type-check the frontend, run backend tests.
-- [ ] Update the README, which still describes the app as seed-data only.
+**Status:** built on the `phase-0-foundations` branch. Two items are open: pushing to the remote, and seeing the CI workflow pass on GitHub, which cannot happen until the push.
+
+- [x] Review what should not be committed: `frontend/.env.cftunnel` and `admin_index_debug.html` are now ignored. `frontend/.env.tunnel` holds no secret and is kept.
+- [x] Make the first commit. Rename `master` to `main`.
+- [ ] Push to the remote.
+- [x] Add a Compose file with PostgreSQL (with `pgvector`), Redis and an S3-compatible store ([docker-compose.yml](../docker-compose.yml)).
+- [x] Split settings into base, development, test and production ([config/settings/](../backend/config/settings/)). Production refuses to start without its secrets.
+- [x] Switch the database to PostgreSQL. All existing migrations applied unchanged, and the data from the SQLite file was copied across.
+- [x] Add Celery and Celery Beat, with `make worker`, `make beat` and `make worker-check`.
+- [x] Make both streaming endpoints stream under ASGI ([sse.py](../backend/apps/api/sse.py)); `make serve` runs uvicorn.
+- [x] Set up pytest with factories for `User`, `Source` and `Document` ([backend/tests/](../backend/tests/)).
+- [x] Add a CI workflow: lint, missing-migration check, backend tests, frontend type-check and build.
+- [ ] Confirm the CI workflow passes on GitHub.
+- [x] Update the README.
+
+Left for later phases:
+
+- The embedding warm-up in [search/apps.py](../backend/apps/search/apps.py) only runs under `runserver`, so the first search under uvicorn pays the model load. Phase 2 moves embedding into workers, which removes the hook.
+- `make dev` still uses Django's development server, for its auto-reload.
 
 **Finished when:** a fresh clone starts with one command, CI runs on every push, and the app works as before on PostgreSQL.
 

@@ -12,6 +12,10 @@ TUNNEL_PID_DIR        := .tunnel-pids
 VENV_PY  := backend/venv/Scripts/python.exe
 VENV_PIP := backend/venv/Scripts/pip.exe
 
+# Backing services (PostgreSQL, Redis, object storage) run in containers —
+# see docker-compose.yml. Uses Docker if it's installed, Podman otherwise.
+COMPOSE := $(shell command -v docker >/dev/null 2>&1 && echo "docker compose" || echo "podman compose")
+
 .PHONY: help install install-backend install-frontend venv \
         migrate seed superuser \
         dev dev-backend dev-frontend stop status \
@@ -20,6 +24,8 @@ VENV_PIP := backend/venv/Scripts/pip.exe
 help:
 	@echo "Setup:"
 	@echo "  make install          create backend venv + install deps, npm install frontend"
+	@echo "  make services         start PostgreSQL, Redis and object storage containers"
+	@echo "  make stop-services    stop those containers (data is kept)"
 	@echo "  make migrate          run Django migrations"
 	@echo "  make seed             seed sample karar/mevzuat + practice reference data"
 	@echo "  make superuser        create a Django admin superuser"
@@ -30,6 +36,14 @@ help:
 	@echo "  make dev-frontend     start frontend only, in the foreground"
 	@echo "  make status           show what's listening on the dev ports"
 	@echo "  make stop             stop whatever is listening on the dev ports"
+	@echo "  make serve            run the backend under the production ASGI server (uvicorn)"
+	@echo "  make worker           run a Celery worker in the foreground"
+	@echo "  make beat             run the Celery beat scheduler in the foreground"
+	@echo "  make worker-check     send a test task and wait for a worker to answer"
+	@echo ""
+	@echo "Quality:"
+	@echo "  make test             run backend tests (needs 'make services')"
+	@echo "  make lint             lint the backend and type-check the frontend"
 	@echo ""
 	@echo "Public tunnel, option A — localtunnel (fixed domain: $(TUNNEL_SUBDOMAIN), no account needed,"
 	@echo "but the free relay has been unstable — drops every few minutes under real use):"
@@ -50,12 +64,18 @@ venv:
 
 install-backend: venv
 	$(VENV_PIP) install --upgrade pip
-	$(VENV_PIP) install -r backend/requirements.txt
+	$(VENV_PIP) install -r backend/requirements-dev.txt
 
 install-frontend:
 	cd frontend && npm install
 
 install: install-backend install-frontend
+
+services:
+	$(COMPOSE) up -d
+
+stop-services:
+	$(COMPOSE) stop
 
 migrate:
 	$(VENV_PY) backend/manage.py migrate
@@ -92,6 +112,30 @@ dev: stop
 	@echo "Frontend: http://localhost:$(FRONTEND_PORT)   (log: frontend.dev.log)"
 	@echo "(Django can take a few more seconds to finish binding on a cold start — 'make status' to confirm.)"
 	@echo "Run 'make stop' to stop both."
+
+# Production-style processes, each in the foreground. `--pool=solo` because
+# Celery's default prefork pool does not work on Windows; on Linux (CI,
+# production) drop the flag.
+serve:
+	cd backend && DJANGO_SETTINGS_MODULE=config.settings.development $(HF_CACHE_ENV) ./venv/Scripts/python.exe -m uvicorn config.asgi:application --port $(BACKEND_PORT)
+
+worker:
+	cd backend && $(HF_CACHE_ENV) ./venv/Scripts/python.exe -m celery -A config worker --pool=solo --loglevel=info
+
+beat:
+	cd backend && ./venv/Scripts/python.exe -m celery -A config beat --loglevel=info
+
+worker-check:
+	cd backend && ./venv/Scripts/python.exe -c "import django; django.setup(); from apps.api.tasks import ping; print(ping.delay().get(timeout=20))"
+
+# --reuse-db keeps the test database between runs (creating it takes ~30s
+# on this machine). After adding a migration, run once with --create-db.
+test:
+	cd backend && ./venv/Scripts/python.exe -m pytest --reuse-db $(ARGS)
+
+lint:
+	cd backend && ./venv/Scripts/python.exe -m ruff check .
+	cd frontend && npx vue-tsc -b
 
 status:
 	@echo "--- port $(BACKEND_PORT) (backend) ---"

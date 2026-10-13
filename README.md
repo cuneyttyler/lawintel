@@ -1,103 +1,82 @@
-# Hukuk Asistanı — dev setup
+# Hukuk Asistanı
 
-First working slice of the app described in [product.md](product.md) / [technical.md](technical.md):
-login, a left-nav shell, unified karar+mevzuat search, and an AI chat that only answers from
-retrieved sources and shows its citations.
+A legal research and practice platform for Turkish lawyers: case-law and legislation search across Yargıtay, Danıştay, the Anayasa Mahkemesi and mevzuat.gov.tr, an AI assistant that answers only from retrieved sources and shows its citations, matter workspaces, deadlines, calculators, and a browser extension that syncs a lawyer's UYAP case files.
 
-## What's real vs. seeded here
+## Documentation
 
-- **Real and working:** Django + DRF backend, JWT auth, the `Country`/`Source` adapter data model,
-  the search endpoint, the RAG chat endpoint (retrieval → Claude → citation-grounded answer, or an
-  honest "no source found" instead of guessing), and the full Vue frontend wired to all of it.
-- **Seeded, not scraped:** the 10 sample documents (6 clearly-labeled `[DEMO]` decisions + 4 genuine
-  Turkish statute excerpts) come from `seed_sample_data`, not from Yargıtay/Danıştay/AYM/mevzuat.gov.tr.
-  Real ingestion adapters are a separate follow-on task — see `apps/search/adapters.py` in the
-  backend and technical.md §6/§13.
-- **Retrieval is keyword-overlap, not BM25/vector search.** Good enough to prove the architecture;
-  swap for Postgres FTS + pgvector per technical.md §13 before this handles a real corpus.
-- **Live-portal search leg (technical.md §7)** is an empty adapter registry right now — search and
-  chat only query our own seeded index. That's the second half of "hybrid retrieval" to build next.
+| Document | What it covers |
+|---|---|
+| [docs/features.md](docs/features.md) | Every feature the app has today, screen by screen |
+| [docs/product-v2.md](docs/product-v2.md) | What the public launch release must contain |
+| [docs/development-plan-v2.md](docs/development-plan-v2.md) | The build plan for v2, phase by phase |
+| [docs/competitive-platforms.md](docs/competitive-platforms.md) | Survey of competing Turkish legal products |
+| [docs/product.md](docs/product.md), [docs/technical.md](docs/technical.md) | Original vision and architecture |
+| [docs/uyap.md](docs/uyap.md), [extension/README.md](extension/README.md) | Testing and finishing the UYAP extension |
 
 ## Prerequisites
 
-- Python 3.12+ (use the `py` launcher on Windows if `python` resolves to the Store stub)
-- Node 20.19+ or 22.12+ and npm
-- An Anthropic API key if you want the AI chat to actually generate answers (without one, it still
-  returns the retrieved sources — see `backend/.env.example`)
-- `make` (Windows: `choco install make`)
+- Python 3.12 (on Windows, the `py` launcher)
+- Node 20.19+ or 22.12+
+- Docker or Podman, for PostgreSQL, Redis and object storage
+- `make` (Windows: `choco install make`); recipes run through Git Bash
 
-## Quickest path: the Makefile
+## Setup
 
 ```
-make install    # backend venv + pip install, npm install
+make install      # backend virtualenv + dependencies, frontend npm install
+make services     # start PostgreSQL, Redis and object storage containers
+cp backend/.env.example backend/.env    # then set DJANGO_SECRET_KEY
 make migrate
-make seed
-make dev        # backend on :5001, frontend on :5181, both backgrounded
-make status     # confirm both are up
-make stop       # stop both
+make seed         # sample decisions, legislation, deadline rules, templates
+make superuser    # optional: a staff account for the admin panel
 ```
 
-To expose the running app to the public internet (via [localtunnel](https://github.com/localtunnel/localtunnel),
-no account needed):
+The containers publish PostgreSQL on port 5433 and Redis on 6380, so they do not collide with anything already installed on the usual ports.
+
+## Running
 
 ```
-make tunnel        # https://lawintel.loca.lt (frontend), https://lawintel-api.loca.lt (backend)
-make stop-tunnel
+make dev          # backend on :5001 and frontend on :5181, in the background
+make status       # confirm both are listening
+make stop
 ```
 
-First-time visitors to a `.loca.lt` URL see a one-time localtunnel "click to continue" warning page —
-that's localtunnel's anti-abuse interstitial, not an error in this app. If the `lawintel`/`lawintel-api`
-subdomains are still held by a just-stopped previous session, localtunnel silently falls back to a
-random subdomain instead — `make tunnel`'s output prints whichever URL it actually got, so check that
-if the fixed link doesn't respond. `make help` lists every target.
+Open `http://localhost:5181/` and register. The API is at `http://127.0.0.1:5001/api/v1/` and the Django admin at `http://127.0.0.1:5001/admin/`.
 
-The sections below are the manual/step-by-step equivalent of `make install` + `make dev`, useful if
-you want to run one side at a time or don't have `make`.
-
-## Backend
+Background jobs and the production server, each in the foreground:
 
 ```
-cd backend
-python -m venv venv
-./venv/Scripts/pip install -r requirements.txt   # venv/bin/pip on macOS/Linux
-copy .env.example .env                            # cp on macOS/Linux — then set ANTHROPIC_API_KEY
-./venv/Scripts/python manage.py migrate
-./venv/Scripts/python manage.py seed_sample_data
-./venv/Scripts/python manage.py createsuperuser   # optional, for /admin/
-./venv/Scripts/python manage.py runserver 5001
+make worker        # Celery worker
+make beat          # Celery scheduler
+make worker-check  # sends a test task and prints "pong" when a worker answers
+make serve         # backend under uvicorn (ASGI), as it runs in production
 ```
 
-API base: `http://127.0.0.1:5001/api/v1/` · Admin: `http://127.0.0.1:5001/admin/`
+To use AI Sohbet, sign in as a staff user and add a provider and API key under Admin Paneli → LLM Ayarları. Without one the chat still lists the sources it found.
 
-## Frontend
-
-```
-cd frontend
-npm install
-npm run dev
-```
-
-Serves at `http://localhost:5181/` (port is fixed in `package.json`'s `dev` script and must match
-`CORS_ALLOWED_ORIGINS` in the backend `.env`). `.env.development` already points it at the backend
-on port 5001.
-
-## Try it
-
-1. Open `http://localhost:5181/`, register an account.
-2. **Karar Arama:** search `kira` or `adil yargılanma` — results span both decisions and the
-   mevzuat articles they cite.
-3. **AI Sohbet:** ask e.g. *"Kiracı kira bedelini ödemezse ne olur?"* — the answer (once
-   `ANTHROPIC_API_KEY` is set) cites the specific retrieved sources, expandable inline via the
-   citation chips; without a key it still surfaces the sources it would have grounded on.
-4. Open a decision from search results → **"Bu belge hakkında soru sor"** starts a chat scoped to
-   just that document.
-5. **Ayarlar** → switch between plain-language and professional/citation-dense response mode
-   (product.md §3's "mode, not separate products" principle).
-
-## Repo layout
+## Tests and checks
 
 ```
-backend/   Django + DRF — apps/{accounts,jurisdictions,documents,search,rag,api}
-frontend/  Vue 3 + TS + Vite + Pinia + Tailwind
-product.md, technical.md   the design docs this build follows
+make test         # backend tests, against PostgreSQL
+make lint         # ruff on the backend, vue-tsc on the frontend
+```
+
+`make test` keeps the test database between runs. After adding a migration, run `make test ARGS=--create-db` once. CI (`.github/workflows/ci.yml`) runs lint, a missing-migration check, the tests and the frontend build on every push and pull request.
+
+## Sharing a running instance
+
+`make tunnel` (localtunnel, fixed subdomain) or `make tunnel-cf` (Cloudflare quick tunnel, random URL) expose both servers publicly. `make help` lists every target, and the comments in the [Makefile](Makefile) explain the trade-offs.
+
+## Layout
+
+```
+backend/     Django + DRF
+  apps/      accounts, jurisdictions, documents, search, rag (chat),
+             ingestion (crawler), practice, uyap, api
+  config/    settings (base / development / test / production), Celery, URLs
+  tests/     pytest suite and shared factories
+frontend/    Vue 3 + TypeScript + Vite + Pinia + Tailwind
+extension/   UYAP bridge browser extension (Manifest V3)
+docs/        product, planning and reference documents
+scripts/     tunnel helpers
 ```

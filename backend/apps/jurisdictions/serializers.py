@@ -1,6 +1,6 @@
 from rest_framework import serializers
 
-from .models import Country, Source, SourceType
+from .models import Country, Source
 
 
 class CountrySerializer(serializers.ModelSerializer):

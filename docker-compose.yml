@@ -1,0 +1,47 @@
+# Local backing services for development and tests: PostgreSQL (with
+# pgvector), Redis (Celery broker) and an S3-compatible object store.
+# The Django and Vite processes still run on the host (see the Makefile).
+# Works with `docker compose` or `podman compose`.
+
+services:
+  postgres:
+    image: docker.io/pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: lawintel
+      POSTGRES_USER: lawintel
+      POSTGRES_PASSWORD: lawintel
+    ports:
+      - "5433:5432"   # 5433 on the host so it never collides with a locally installed PostgreSQL
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lawintel -d lawintel"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: docker.io/library/redis:7-alpine
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    image: docker.io/minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: lawintel
+      MINIO_ROOT_PASSWORD: lawintel-dev-secret
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - miniodata:/data
+
+volumes:
+  pgdata:
+  miniodata:

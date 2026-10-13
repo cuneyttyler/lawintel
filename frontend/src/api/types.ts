@@ -40,6 +40,7 @@ export interface DocumentListItem {
   decision_date: string | null
   esas_no: string
   karar_no: string
+  norm_type: string
   snippet: string
   duplicate_count: number
 }

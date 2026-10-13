@@ -1,10 +1,9 @@
-import json
-
-from django.http import StreamingHttpResponse
 from django.shortcuts import get_object_or_404
 from rest_framework import permissions, viewsets
 from rest_framework.response import Response
 from rest_framework.views import APIView
+
+from apps.api.sse import sse_response
 
 from . import providers
 from .models import AIProviderConfig, ChatMessage, ChatSession
@@ -29,8 +28,6 @@ class ChatSessionViewSet(viewsets.ModelViewSet):
         serializer.save(owner=self.request.user)
 
 
-def _sse(event: dict) -> bytes:
-    return f'data: {json.dumps(event, ensure_ascii=False)}\n\n'.encode('utf-8')
 
 
 class ChatAskStreamView(APIView):
@@ -56,8 +53,9 @@ class ChatAskStreamView(APIView):
         country = session.scope_document.source.country_id if session.scope_document else None
 
         def event_stream():
-            yield _sse({'type': 'user_message', 'id': str(user_msg.id)})
+            yield {'type': 'user_message', 'id': str(user_msg.id)}
             full_text, citations = '', []
+            assistant_msg = None
             try:
                 for event in stream_answer(
                     question, mode=mode, country=country,
@@ -65,7 +63,7 @@ class ChatAskStreamView(APIView):
                 ):
                     if event['type'] == 'done':
                         full_text, citations = event['full_text'], event['citations']
-                    yield _sse(event)
+                    yield event
             finally:
                 if full_text:
                     assistant_msg = ChatMessage.objects.create(
@@ -73,12 +71,13 @@ class ChatAskStreamView(APIView):
                         content=full_text, citations=citations,
                     )
                     session.save(update_fields=['updated_at'])
-                    yield _sse({'type': 'saved', 'id': str(assistant_msg.id)})
+            # Outside the `finally`: a generator that yields while being
+            # closed (client disconnected) raises RuntimeError. The answer
+            # is saved either way; only a still-connected client is told.
+            if assistant_msg is not None:
+                yield {'type': 'saved', 'id': str(assistant_msg.id)}
 
-        response = StreamingHttpResponse(event_stream(), content_type='text/event-stream')
-        response['Cache-Control'] = 'no-cache'
-        response['X-Accel-Buffering'] = 'no'
-        return response
+        return sse_response(request, event_stream())
 
 
 # --- Admin panel: AI provider configuration -------------------------------
