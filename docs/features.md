@@ -268,6 +268,8 @@ Source: [extension/](../extension/)
 - **Allowances and limits**: `GET /auth/usage/`, `GET /auth/plans/` (public). A used-up allowance answers 402 with `code: quota_exceeded`; an unverified address, where verification is required, 403 with `code: email_unverified`; a rate limit 429 with `code: throttled` and `retry_after` seconds.
 - **Rate limits** (per minute unless stated): login 10, registration 10 an hour, password reset 5 an hour, public calculators 30, all per address; search 60 and model calls 20, per user.
 - **Citation reports**: `POST /chat/messages/<id>/report/`; reviewed in Django admin under "Citation reports".
+- **Busy server**: a request that cannot get a database connection is answered 503 with `code: busy` and `Retry-After`.
+- **Django admin sign-in** is limited to ten attempts per address per five minutes.
 - **Operations**: `GET /health/ready/` (database and cache; 503 when either fails), and a daily digest e-mailed to `ADMIN_EMAILS` when something needs attention ([deployment.md](deployment.md)).
 - **Reference and health endpoints**: `GET /health/`, `/jurisdictions/countries/`, `/jurisdictions/sources/`, `/uyap/case-files/`.
 - **Data isolation**: matters, links, folders, library items, deadlines, chat sessions, devices and case files are all filtered to the owner. A write that refers to another user's object (a chat scoped to their matter, a deadline on their matter, an item in their folder) is rejected with 400. Covered by `backend/tests/test_isolation.py`.

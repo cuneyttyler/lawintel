@@ -13,6 +13,7 @@ A legal research and practice platform for Turkish lawyers: case-law and legisla
 | [docs/product.md](docs/product.md), [docs/technical.md](docs/technical.md) | Original vision and architecture |
 | [docs/uyap.md](docs/uyap.md), [extension/README.md](extension/README.md) | Testing and finishing the UYAP extension |
 | [docs/deployment.md](docs/deployment.md) | Running it as a public service: containers, backups, monitoring |
+| [docs/hardening.md](docs/hardening.md) | Security review, dependency audit and load test: findings and what is open |
 
 ## Prerequisites
 
@@ -68,6 +69,8 @@ make e2e          # browser tests; first run `make e2e-install` once
 make test-live    # checks the government sites still answer as expected
 make benchmark    # question benchmark on the sample set, retrieval only (no model calls)
 ```
+
+A load test against a running server: `python backend/scripts/load_test.py --base http://127.0.0.1:5001/api/v1 --users 20` (the script's header explains the options).
 
 The backend tests never reach a government site or load the embedding model. The browser tests start their own backend and frontend on ports 5011 and 5191 against a separate `lawintel_e2e` database that is rebuilt on every run, so they do not touch development data.
 

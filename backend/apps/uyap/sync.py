@@ -24,6 +24,7 @@ from .models import CaseDocumentSync, CaseEvent, CaseFile, CaseHearing
 
 HEARING_REMINDER_OFFSETS = [7, 1]
 _MAX_UDF_BYTES = 20 * 1024 * 1024
+_MAX_UDF_XML_BYTES = 60 * 1024 * 1024   # content.xml once decompressed
 
 
 def _matter_for(case_file: CaseFile) -> Matter | None:
@@ -203,9 +204,18 @@ def extract_udf_text(data: bytes) -> str:
         raise UnreadableDocument('Belge çok büyük.')
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            # The size is read from the archive's index before anything is
+            # decompressed: a few kilobytes of zip can claim gigabytes.
+            if archive.getinfo('content.xml').file_size > _MAX_UDF_XML_BYTES:
+                raise UnreadableDocument('Belge çok büyük.')
             xml = archive.read('content.xml')
     except (zipfile.BadZipFile, KeyError) as exc:
         raise UnreadableDocument('UDF dosyası açılamadı.') from exc
+    # A UDF document declares no document type. One that does is refused
+    # unparsed: entity declarations are how XML is made to expand without
+    # bound or to reach for other files.
+    if b'<!DOCTYPE' in xml[:4096].upper() or b'<!ENTITY' in xml.upper():
+        raise UnreadableDocument('UDF içeriği okunamadı.')
     try:
         root = ElementTree.fromstring(xml)
     except ElementTree.ParseError as exc:

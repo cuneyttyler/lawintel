@@ -51,11 +51,14 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    'apps.api.middleware.AdminLoginThrottleMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
 ROOT_URLCONF = 'config.urls'
+# Where the Django admin is mounted (config/urls.py and the admin sign-in limit).
+ADMIN_URL_PATH = 'admin/'
 
 TEMPLATES = [
     {
@@ -84,11 +87,24 @@ WSGI_APPLICATION = 'config.wsgi.application'
 # search at corpus scale need it, and running tests on a different engine
 # than production hides exactly the bugs worth catching. The default points
 # at the `postgres` service in the root docker-compose.yml.
+# Connections are opened per request and closed at its end (conn_max_age=0).
+# Both alternatives were tried under scripts/load_test.py and both failed:
+#   - Kept-open connections (conn_max_age=60). Under ASGI each request runs
+#     on its own thread and a kept-open connection belongs to its thread:
+#     thirty simultaneous users on one process held seventy connections and
+#     PostgreSQL refused the next.
+#   - Django's connection pool (OPTIONS['pool']). Django reports an
+#     unhandled error on a different thread from the request's; when the
+#     report touches the database there (printing a queryset in a traceback
+#     is enough), that pooled connection is never handed back. A burst of
+#     errors emptied the pool for good and every later request failed.
+# If connection set-up ever becomes the bottleneck, put PgBouncer in front
+# of PostgreSQL rather than pooling inside the process.
 DATABASES = {
     'default': dj_database_url.config(
         env='DATABASE_URL',
         default='postgres://lawintel:lawintel@127.0.0.1:5433/lawintel',
-        conn_max_age=60,
+        conn_max_age=0,
     )
 }
 

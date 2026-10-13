@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.contrib import admin
 from django.urls import include, path
 
@@ -8,6 +9,6 @@ admin.site.site_title = 'Hukuk Asistanı Admin'
 admin.site.index_title = 'Genel Bakış'
 
 urlpatterns = [
-    path('admin/', admin.site.urls),
+    path(settings.ADMIN_URL_PATH, admin.site.urls),
     path('api/v1/', include('apps.api.urls')),
 ]

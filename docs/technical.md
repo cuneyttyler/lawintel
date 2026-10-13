@@ -285,6 +285,7 @@ Production is described in [deployment.md](deployment.md): one machine, `deploy/
 - **Rate limits** (`apps/api/throttling.py`). A view names a scope; rates are in `REST_FRAMEWORK['DEFAULT_THROTTLE_RATES']`. `AddressThrottle` counts per address (sign-in endpoints and the public calculators), `ScopedThrottle` per signed-in user. Counters live in the default cache: Redis in production, per-process memory in development, and a cache that stores nothing in tests, where limits therefore never apply unless a test asks. `NUM_PROXIES` must match the number of proxies in front, or everyone shares one address.
 - **Account deletion** removes the user row, and with it by cascade everything it owns; uploaded files are deleted from storage after the transaction commits. Wrong-citation reports are kept with the reporter cleared.
 - **Operations** (`apps/api/tasks.py`, `apps/api/views.py`): the readiness endpoint and the daily digest.
+- **Database connections** are opened per request and closed at its end. Persistent connections and Django's pool both failed under load; see the comment on `DATABASES` in `config/settings/base.py` and [hardening.md](hardening.md).
 
 ## 11. Security & compliance notes — partial
 

@@ -1,0 +1,72 @@
+name: Daily checks
+
+# Once a day, asks each government site a real question through its adapter
+# and checks the answer still has the shape the crawler expects. A failure
+# here means a site changed its format or is refusing us, which would
+# otherwise show up only as a crawl that quietly finds nothing. GitHub
+# e-mails the repository's watchers when a scheduled run fails.
+#
+# A handful of requests in total; nothing is crawled.
+
+on:
+  schedule:
+    - cron: "30 4 * * *"   # 07:30 in Istanbul
+  workflow_dispatch:
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: lawintel
+          POSTGRES_USER: lawintel
+          POSTGRES_PASSWORD: lawintel
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U lawintel -d lawintel"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://lawintel:lawintel@127.0.0.1:5432/lawintel
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - name: Install dependencies
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch==2.13.0
+          pip install -r requirements-dev.txt
+      - name: Ask each source
+        run: pytest -m live -v
+
+  # Known vulnerabilities in the pinned dependencies. Here and not in CI: a
+  # new advisory should raise a flag, not block an unrelated change.
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Python dependencies
+        run: |
+          pip install pip-audit
+          pip-audit -r backend/requirements.txt --no-deps --disable-pip
+      - uses: actions/setup-node@v4
+        if: always()
+        with:
+          node-version: "22"
+      - name: Frontend dependencies
+        if: always()
+        working-directory: frontend
+        run: npm audit

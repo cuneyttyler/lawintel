@@ -62,6 +62,7 @@ Practise a restore on the production machine once before launch. It has only bee
 
 - **`GET /api/v1/health/ready/`** answers 200 when the database and cache work, 503 naming what does not. Point an external uptime monitor at it. None is set up.
 - **Operations digest.** Each morning the addresses in `ADMIN_EMAILS` are e-mailed if, in the last day, a crawl ended in error, a crawl has sat paused for more than a day, UYAP sync failed on any device, wrong-citation reports are waiting, or documents a day old still have no embedding. No e-mail means none of those.
+- **Daily checks** in GitHub Actions: each government site is asked one real question, and dependencies are audited. A failed run e-mails the repository's watchers.
 - **Errors.** Set `SENTRY_DSN` to send unhandled errors to Sentry (request bodies and user details are not sent). Without it, errors are e-mailed to `ADMIN_EMAILS` and written to the container logs.
 - **Logs** are the containers' output: `docker compose logs -f web worker`. Nothing ships or retains them beyond Docker's own rotation, which is not configured here.
 
@@ -74,8 +75,12 @@ Not covered: failures of the AI provider are shown to the user who hit them and 
 | `DJANGO_SECRET_KEY` | Signs sessions, tokens and e-mailed links, and encrypts the AI provider keys saved in the admin panel. Changing it signs everyone out and means entering those keys again. |
 | `EMAIL_VERIFICATION_REQUIRED` | On by default in production: AI features refuse an account until its address is verified. |
 | `NUM_PROXIES` | Set to 1 by the compose file (Caddy). If another proxy or a CDN is put in front, raise it, or rate limits will count every visitor as one address. |
-| `WEB_CONCURRENCY` | API worker processes. Each handles ordinary requests one at a time, so this bounds concurrent requests; it has not been load-tested (Phase 8). |
+| `WEB_CONCURRENCY` | API worker processes (default 4). On a developer machine one process kept search under a second up to about 30 simultaneous active users and served 100 without failures, slowly ([hardening.md](hardening.md)). Measure again on the real machine before relying on that. |
 | `PLAN_LIMITS` | Monthly allowances per plan are set in code (`apps/accounts/plans.py`) and can be overridden in a settings file. The shipped numbers are placeholders. |
+
+## Database connections
+
+Each request opens a database connection and closes it when it finishes. Do not turn on Django's persistent connections (`conn_max_age`) or its connection pool (`OPTIONS['pool']`): both were tried under load and both failed, the pool permanently (the reasons are in `config/settings/base.py` and hardening.md). PostgreSQL's default limit of 100 connections is therefore also the limit on simultaneous requests across all processes. If that is reached, requests are answered 503 "busy"; the remedy is PgBouncer in front of PostgreSQL.
 
 ## Not built
 

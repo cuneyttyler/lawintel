@@ -346,12 +346,25 @@ Decisions this phase is waiting for:
 
 **Goal:** confidence that it works for people other than us.
 
-- [ ] Full manual pass through `features.md`, updated for v2, with every item marked pass or fail.
-- [ ] Load test of search and chat at the expected launch volume.
-- [ ] Security review: authentication and token handling, API-key encryption ([crypto.py](../backend/apps/rag/crypto.py)), upload handling, rate limits, extension permissions, dependency audit.
-- [ ] Daily live checks against each government site that alert when a response format changes.
-- [ ] Closed beta with 10 to 20 lawyers. Triage and fix what they report.
-- [ ] Update `features.md` and `technical.md` to match what was built.
+**Status:** the parts that code can do are done (660 backend tests, 46 browser tests); the parts that need people have not started. Details and figures are in [hardening.md](hardening.md).
+
+- [ ] **Full manual pass through `features.md`**, every item marked pass or fail. Not done: it needs a person at each screen. The browser tests cover 46 journeys and do not replace it.
+- [x] **Load test of search and chat**, as a script ([load_test.py](../backend/scripts/load_test.py)) and a first run on a developer machine: one server process, 30 to 100 simultaneous users, no failed requests, search within a second up to about 30 users per process.
+  - [ ] Repeated on the production machine with the real index, four processes and a real model. The figures so far are not capacity numbers.
+- [x] **Security review** of authentication and tokens, API-key encryption, uploads, rate limits, extension permissions, and a dependency audit. Seven findings fixed; the open ones are listed in hardening.md.
+  - [ ] A review by someone who did not write the code.
+- [x] **Daily live checks** against each government site, and a daily dependency audit, as a scheduled workflow ([daily.yml](../.github/workflows/daily.yml)).
+  - [ ] Not run yet (unpushed), and the sites may answer GitHub's network differently from a Turkish one.
+- [ ] **Closed beta with 10 to 20 lawyers.** Not started.
+- [x] `features.md` and `technical.md` updated to match what was built, phase by phase.
+
+Found along the way:
+
+- **PostgreSQL ran out of connections at 30 simultaneous users.** Kept-open connections accumulate under ASGI, one per request thread. Connections are now closed at the end of each request.
+- **Django's connection pool, tried as the fix, could be emptied for good by a burst of errors**, after which every request failed until a restart. Removed. This would have been a production outage found by users.
+- **A UDF file sent through UYAP sync was decompressed without a size limit.** Fixed, along with refusing XML that declares entities.
+- **The Django admin sign-in had no attempt limit.** Fixed.
+- **33 known vulnerabilities in pinned dependencies**, including the JWT library. Upgraded; both audits are clean.
 
 **Finished when:** the manual pass has no unresolved failures, the beta's blocking issues are closed, and the launch checklist in `product-v2.md` is met.
 

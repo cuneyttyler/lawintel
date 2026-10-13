@@ -19,6 +19,9 @@
 	}
 
 	handle {
+		# The app loads only its own scripts and talks only to its own API.
+		# Styles are allowed inline because components set them as attributes.
+		header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 		root * /srv
 		# The app is a single page: any path that is not a file is the app.
 		try_files {path} /index.html

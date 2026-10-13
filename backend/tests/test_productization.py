@@ -655,3 +655,77 @@ def test_production_settings_refuse_to_start_half_configured():
         # Set to empty, not left out: a developer's .env would otherwise fill it in.
         refused = run({**complete, missing: ''})
         assert refused.returncode != 0 and f'{missing} must be set' in refused.stderr, missing
+
+
+# --- hardening (Phase 8) --------------------------------------------------------
+
+def _zip(files: dict) -> bytes:
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for name, content in files.items():
+            archive.writestr(name, content)
+    return buffer.getvalue()
+
+
+def test_a_udf_that_would_expand_without_bound_is_refused_before_it_is_read(monkeypatch):
+    from apps.uyap import sync
+
+    monkeypatch.setattr(sync, '_MAX_UDF_XML_BYTES', 1000)
+    bomb = _zip({'content.xml': '<template><content>' + 'a' * 100_000 + '</content></template>'})
+    assert len(bomb) < 1000   # tiny on the wire
+    with pytest.raises(sync.UnreadableDocument):
+        sync.extract_udf_text(bomb)
+
+
+@pytest.mark.parametrize('xml', [
+    '<!DOCTYPE t [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;">]><template><content>&b;</content></template>',
+    '<?xml version="1.0"?>\n<!doctype t SYSTEM "file:///etc/passwd"><template><content>x</content></template>',
+])
+def test_a_udf_declaring_entities_is_refused(xml):
+    from apps.uyap.sync import UnreadableDocument, extract_udf_text
+
+    with pytest.raises(UnreadableDocument):
+        extract_udf_text(_zip({'content.xml': xml}))
+
+
+def test_an_ordinary_udf_is_still_read():
+    from apps.uyap.sync import extract_udf_text
+
+    assert extract_udf_text(_zip({'content.xml': '<template><content>Sayın Mahkeme</content></template>'})) == 'Sayın Mahkeme'
+
+
+@pytest.mark.parametrize('query', [
+    "kira' OR 1=1 --", "a_b:* & !c | (d)", "\\ ' \" ; DROP TABLE", "'x':*", 'مرحبا слово 判決', '%%% ___', "' ' '",
+    'kira ' * 300,
+])
+def test_search_survives_hostile_input(auth_client, query):
+    DocumentFactory(title='Kira bedeli', full_text='Kira bedelinin tespiti davası.')
+    for params in ({'q': query}, {'q': f'"{query}"'}, {'esas_no': query}, {'q': query, 'sort': 'newest'}):
+        response = auth_client.get('/api/v1/documents/', params)
+        assert response.status_code == 200, (params, response.content[:200])
+
+
+def test_admin_sign_in_attempts_are_limited_per_address(client, counting_cache):
+    from apps.api import middleware
+
+    url = '/admin/login/'
+    for _ in range(middleware.ADMIN_LOGIN_ATTEMPTS):
+        assert client.post(url, {'username': 'x@example.com', 'password': 'yanlis'}).status_code == 200   # the form again
+    blocked = client.post(url, {'username': 'x@example.com', 'password': 'yanlis'})
+    assert blocked.status_code == 429 and blocked['Retry-After']
+    assert client.get(url).status_code == 200                                              # looking is not attempting
+    assert client.post(url, {'username': 'x', 'password': 'y'}, REMOTE_ADDR='10.1.2.3').status_code == 200
+
+
+def test_a_request_that_cannot_reach_the_database_is_told_to_retry(auth_client, monkeypatch):
+    from django.db import OperationalError
+
+    def busy(*args, **kwargs):
+        raise OperationalError("couldn't get a connection after 15.00 sec")
+
+    monkeypatch.setattr('apps.accounts.views.plans.usage_summary', busy)
+    response = auth_client.get(f'{AUTH}usage/')
+    assert response.status_code == 503 and response.json()['code'] == 'busy' and response['Retry-After'] == '5'
