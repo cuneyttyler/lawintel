@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "Hukuk Asistanı — UYAP Köprüsü",
+  "version": "0.2.0",
+  "description": "UYAP Avukat Portal'daki dosyalarınızı Hukuk Asistanı hesabınızla senkronize eder. Sadece okur; UYAP'a hiçbir şey yazmaz, e-imzanıza erişmez, giriş bilgilerinizi görmez.",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://avukat.uyap.gov.tr/*",
+    "https://arasta.adalet.gov.tr/*",
+    "http://127.0.0.1:5001/*",
+    "http://localhost:5001/*",
+    "https://*.trycloudflare.com/*",
+    "https://*.loca.lt/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://avukat.uyap.gov.tr/*"],
+      "js": ["content/uyap-api.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "options.html",
+    "default_title": "Hukuk Asistanı — UYAP Köprüsü"
+  }
+}

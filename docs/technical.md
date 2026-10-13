@@ -1,0 +1,249 @@
+# Technical Architecture
+
+Companion to `product.md`. Stack: **Django (backend/API) + Vue (frontend)**, per your direction.
+
+**Status markers used below:** ✅ built and verified working · 🚧 designed, not yet built · Everything marked ✅ has been exercised end-to-end against the real running app, not just written and assumed correct.
+
+## 1. Guiding constraints from product.md
+
+- Every country's sources are pluggable — Turkey ships first (Yargıtay, Danıştay, AYM, mevzuat.gov.tr), but nothing in the data model or pipeline may hardcode Turkey-specific assumptions.
+- Retrieval is **hybrid, not scrape-only**: we maintain our own indexed copy of each source for fast repeat search, *and* query each source's own live API directly at answer time, so AI answers are grounded against the union of both. ✅ implemented.
+- AI answers must be citation-grounded (product.md §5.1) — this constrains the RAG pipeline design directly, not just the prompt. ✅ implemented, including honest refusal when retrieval comes up empty or thin.
+- UYAP sync (Phase 2) never transmits lawyer credentials/e-imza to our servers. 🚧 designed (§12), not yet built.
+
+## 2. Stack summary
+
+| Layer | Choice | Status |
+|---|---|---|
+| Backend framework | Django 6 + Django REST Framework | ✅ |
+| Streaming | Django `StreamingHttpResponse` + SSE, WSGI dev server | ✅ chat answers stream token-by-token today. ASGI/Channels only if bidirectional features get added later — not needed yet. |
+| DB (dev) | SQLite | ✅ MVP scale. Swap to Postgres+pgvector before real ingestion volume (§13). |
+| DB (prod target) | PostgreSQL + pgvector | 🚧 not provisioned yet — models already use UUID PKs and a JSON embedding placeholder so the migration is additive, not a rewrite. |
+| Full-text search | Django ORM `icontains` + Python keyword-overlap ranking (`apps/search/text.py`) | ✅ working, honestly a BM25/pgvector stand-in — see §7 and §13. |
+| Object storage | none yet | 🚧 raw HTML archival for reprocessing/audit is deferred — live adapters re-fetch on demand instead. |
+| LLM | Claude (Anthropic API), streaming via `client.messages.stream()` | ✅ |
+| Frontend | Vue 3 + TypeScript + Vite + Pinia + Vue Router + Tailwind | ✅ |
+| CI/CD | none yet | 🚧 |
+
+## 3. Core abstraction: Country / Source adapters
+
+This is the load-bearing design decision for multi-country support (product.md §6.1). Nothing downstream (search, RAG, citation graph) should know it's talking to "Turkey" — it talks to a `Country` with a set of registered `Source`s, each backed by an adapter implementing a fixed interface.
+
+```python
+# apps/search/adapters.py
+class BaseSourceAdapter(ABC):
+    source_key: str
+    def bulk_crawl(self, since=None): ...                        # 🚧 not implemented (see §6)
+    def fetch_document(self, external_id, **kwargs) -> RawDocument | None: ...  # ✅
+    def live_search(self, query, filters, *, limit=5) -> list[LiveResult]: ...  # ✅
+```
+
+Turkey ships four adapters, **all real, hitting each government site's own underlying API directly — no third-party wrapper** (found by reading each site's own client-side JS, not a scraping library):
+
+| Adapter | Search endpoint | Full-text endpoint | Status |
+|---|---|---|---|
+| `YargitayAdapter` | `POST karararama.yargitay.gov.tr/aramalist` `{"data":{"arananKelime":q,"pageSize":N,"pageNumber":1}}` | `GET /getDokuman?id=` → clean JSON | ✅ |
+| `DanistayAdapter` | `POST karararama.danistay.gov.tr/aramalist` `{"data":{"andKelimeler":[],"orKelimeler":['"kw"',...]}}` — OR across extracted keywords, not the whole question as one exact phrase (that returns nothing for natural-language queries) | `GET /getDokuman?id=&arananKelime=` → HTML-escaped fragment embedded in the page shell, needs unescape+strip | ✅ |
+| `MevzuatAdapter` | `POST mevzuat.gov.tr/anasayfa/MevzuatDatatable` — search phrase is **base64-encoded** in `parameters.AranacakIfade` | `GET /anasayfa/MevzuatFihristDetayIframe?MevzuatTur=&MevzuatNo=&MevzuatTertip=` | ✅ (had a bug: `<style>` block content was leaking into `full_text` until the tag-stripper was fixed to drop `<style>`/`<script>` *content*, not just the tags — worth remembering if a similar HTML-fragment adapter gets added later) |
+| `AymAdapter` | `POST kararlarbilgibankasi.anayasa.gov.tr/api/core/public/search` `{"page":0,"size":150}` | none — full opinion is a PDF blob (`GET /api/core/public/download-decision`), not parsed | ✅ structured listing, ⚠️ recall-limited — see below |
+
+**AYM caveat, stated plainly because it's a real gap:** the free-text search field on this endpoint was not identified. It's a React SPA with a minified bundle and a backend that silently ignores unrecognized JSON fields (unlike the other two, which threw Spring validation errors that made field-name discovery tractable via trial and error). `AymAdapter.live_search` therefore fetches a bounded window of the most recent 150 decisions and ranks them client-side by keyword overlap over the `kararKonusu` summary field the API already returns — real government data, but recall is limited to that window, not the full ~25k-decision archive. Revisit if the real field surfaces (would need actual browser devtools network capture, which this environment can't do).
+
+A second country is "implement `BaseSourceAdapter` for its sources + register a `Country`/`Source` row" — no schema or pipeline change. `SourceType` is what lets the model generalize past courts (e.g. `case_management` is the slot UYAP occupies for Turkey).
+
+## 4. Data model (key entities)
+
+### 4.1 Built ✅ (`apps/jurisdictions`, `apps/documents`, `apps/accounts`, `apps/rag`)
+
+```python
+Country(code, name, locale)
+SourceType(key, name)
+Source(country, source_type, key, name, adapter_path, base_url, config JSON, last_synced_at)
+
+Document(id uuid, source, external_id, url, title, doc_type,
+         court_chamber, decision_date, esas_no, karar_no,
+         full_text, summary, content_hash, fetched_at)
+LegislationArticle(id uuid, document, article_no, text)
+DocumentChunk(id uuid, document, chunk_index, text, token_count, embedding JSON)  # JSON placeholder for pgvector — see §13
+CitationLink(id uuid, from_document, to_document nullable, to_article nullable, citation_text)
+
+Organization(id uuid, name)  # firm/enterprise tenant, not yet used by anything
+User(id uuid, email, username, organization FK, tier, default_response_mode)
+
+ChatSession(id uuid, owner, title, scope_document nullable)
+ChatMessage(id uuid, session, role, content, citations JSON)
+```
+
+### 4.2 Phase 2/3 — 🚧 designed, not yet built
+
+```python
+# apps/uyap
+UyapBridgeDevice(id uuid, owner User, name, token_hash, created_at, last_sync_at, revoked_at)
+CaseFile(id uuid, owner User, uyap_dosya_no, mahkeme, dosya_turu, taraflar JSON,
+         raw_payload JSON, last_synced_at)
+CaseHearing(id uuid, case_file, hearing_date, note, source='uyap'|'manual')
+CaseDocumentSync(id uuid, case_file, uyap_evrak_id, title, fetched_at,
+                 document_chunk FK -> DocumentChunk)  # reuses the SAME chunk/RAG
+                 # pipeline as public Document — one retrieval mechanism, not two
+
+# apps/practice (Phase 3, product.md §8)
+Matter(id uuid, owner User, organization nullable, title, stage, case_file nullable FK -> uyap.CaseFile,
+       created_at, updated_at)
+MatterStage = TextChoices: on_inceleme, dilekce_hazirligi, durusma_bekleniyor, karar, kapanis
+MatterLink(id uuid, matter, document nullable FK -> documents.Document,
+           chat_session nullable FK -> rag.ChatSession)  # generic "attached to this matter" join
+
+Folder(id uuid, owner User, organization nullable, name, parent nullable, shared_with_org bool)
+LibraryItem(id uuid, folder, document FK -> documents.Document, note text, tags JSON, created_at)
+
+Deadline(id uuid, matter, title, due_date, rule_key nullable, source='auto'|'manual',
+         reminder_offsets JSON default=[30,7,1], status, created_at)
+DeadlineRule(key, name, base_event, offset_days, description)  # e.g. 'temyiz_suresi': tebliğ +15 gün —
+             # a small lookup table, not a generic rules engine, until real coverage is validated by
+             # a civil-procedure review (product.md §12 risk — do not skip this before shipping)
+
+PetitionTemplate(id uuid, key, title, body_template, merge_fields JSON)  # dilekçe otomasyonu, §8.4
+FeeCalculation(id uuid, owner User, calculator_key, inputs JSON, result JSON, created_at)  # §8.6, stateless-ish
+```
+
+`CitationLink` already existing is what makes the precedent-status indicator (product.md §8.5) close to free: "N sonraki kararda atıf yapılmış" is a `CitationLink.objects.filter(to_document=X).count()` query, not new infrastructure. It ships as an informational count, not a validity flag — see product.md §8.5/§12 for why overclaiming here is a named risk.
+
+## 5. Django app layout
+
+```
+backend/
+  apps/
+    accounts/       # ✅ users, orgs, subscription tier, auth
+    jurisdictions/  # ✅ Country, SourceType, Source, adapter registry
+    documents/      # ✅ Document, LegislationArticle, DocumentChunk, CitationLink, search endpoint
+    search/         # ✅ adapters.py (live), retrieval.py (hybrid merge), text.py (keyword ranking)
+    rag/            # ✅ ChatSession/Message, streaming generation (services.py, views.py SSE)
+    api/             # ✅ health check + url aggregation
+    uyap/            # 🚧 bridge device auth, CaseFile/CaseHearing/CaseDocumentSync
+    practice/         # 🚧 Matter, Folder/LibraryItem, Deadline/DeadlineRule, PetitionTemplate, FeeCalculation
+    billing/          # 🚧 plans, subscriptions, usage metering — not started
+```
+
+## 6. Ingestion pipeline — 🚧 bulk crawl not implemented; live-search self-healing is ✅
+
+There is no scheduled/bulk crawler (Celery isn't in the stack yet — no background job runner at all). What's actually running:
+
+- **On-demand only:** `apps/search/retrieval.retrieve()` (§7) is the single path data enters the system through. A query hits the own-index first; if that's thin, all four adapters are queried live, concurrently, and any hit is persisted into `Document` right there in the request/response cycle.
+- **This is real self-healing, not a queue:** the second time anyone searches for something close to a prior query, it's already in the own-index and fast. There's no separate "ingestion job" — search traffic *is* the ingestion mechanism for now.
+- **What's missing for a real bulk backfill** (building "all of Yargıtay," not "whatever's been searched for"): a scheduler (Celery Beat or similar), `bulk_crawl()` implementations per adapter with resumable pagination, and rate-limit/circuit-breaker hardening beyond the per-call timeout the live path already has. Worth doing before claiming meaningful corpus coverage rather than "whatever users happened to search for."
+
+## 7. Hybrid search & RAG retrieval — ✅ implemented (`apps/search/retrieval.py`)
+
+```python
+def retrieve(query, *, country=None, limit=8) -> list[Document]:
+    own = own_index_search(query, country=country, limit=limit)   # ORM icontains + keyword-overlap ranking
+    if len(own) >= _OWN_SUFFICIENT_THRESHOLD:   # = 3 — skip the slow external leg when local is already enough
+        return own
+    live = live_search_and_ingest(query, country=country, limit=limit)
+    return rank_by_keywords(own + live, extract_keywords(query))[:limit]
+```
+
+- **Own-index leg:** fast (single-digit ms), keyword-overlap ranked — a real but honestly naive stand-in for BM25/vector search (§13).
+- **Live leg — real concurrency, not a for-loop:** all four adapters are queried in a `ThreadPoolExecutor`, bounded to a 10s wall-clock budget (`concurrent.futures.wait(..., timeout=...)`); stragglers are abandoned, not awaited. A second phase fetches full text for a **round-robin-interleaved, budget-capped** (6) subset of candidates — round-robin so one chatty source doesn't crowd out the others, capped so a query that matches thousands of documents doesn't try to fetch all of them. Measured: first version was ~60s sequential; concurrent + capped brought a cold query down to ~6–20s depending on how many sources need a live fetch. Still not fast — real latency, shown to the user via the SSE `retrieving` state (§8) rather than hidden.
+- **AND-vs-OR search relevance (documents endpoint specifically):** the search API tries an AND-across-terms match first; only trusts it if it clears a small threshold (3) rather than any single incidental match, otherwise augments with OR-ranked own-index results plus the live leg, merged and re-ranked together. (Learned the hard way: a bare `.exists()` check meant one unrelated document sharing one common word could silently block the entire fallback+live path from ever running.)
+- **Self-healing freshness:** any live hit becomes a real `Document` row via `_ingest_live_result()` — get-or-create by `(source, external_id)`, so repeat queries never re-fetch.
+
+### Answer generation — ✅ streaming (`apps/rag/services.py` + `views.py`)
+
+`stream_answer()` yields `{'type': 'retrieving'}` → `{'type': 'sources', citations, grounded}` → `{'type': 'token', text}`* → `{'type': 'done', full_text, citations, grounded}`, forwarded to the client as SSE by `ChatAskStreamView` (`StreamingHttpResponse`, `text/event-stream`). `max_tokens=4096`; if Claude's `stop_reason` is `max_tokens`, an honest truncation note is appended rather than the answer silently cutting off (a real bug this had, now fixed).
+
+## 8. Frontend (Vue) — ✅ built
+
+```
+frontend/src/
+  views/
+    SearchView.vue          # unified search, AND→OR/live fallback, honest "closest matches" notice
+    DocumentDetailView.vue  # full text, articles, citations_out, "ask about this doc" → scoped chat
+    ChatView.vue            # session list, streaming answer with retrieval-loading state + blinking cursor
+    LoginView.vue / RegisterView.vue / SettingsView.vue
+    # 🚧 not built yet: MattersView, LibraryView, TasksView, UyapConnectionView
+  components/
+    CitationChip.vue        # expandable inline source snippet — shared by Search & Chat
+    DocumentCard.vue
+  api/
+    client.ts    # axios instance, JWT access/refresh, 401-retry-once interceptor
+    chat.ts      # streamAsk() — fetch()+ReadableStream SSE client (NOT EventSource: it can't
+                 # send an Authorization header, so the stream is hand-parsed from fetch's body reader)
+  stores/auth.ts # Pinia
+  layouts/AppLayout.vue  # left sidebar shell
+```
+
+`CitationChip` is deliberately one shared component: search results and chat answers both need "click to see the actual source passage."
+
+## 9. Observability & RAG eval — 🚧 not built
+
+No ingestion dashboard, no RAG eval harness yet. This is a real gap before any "trustworthy AI" claim should go in marketing copy, per product.md §12 — the design intent (curated Turkish legal Q&A set with known-correct citations, run against the live pipeline, tracked per release) hasn't changed, it's just not built.
+
+## 10. Infrastructure — 🚧 dev-only today
+
+Running as two local dev servers (`manage.py runserver`, `npm run dev`), SQLite file DB, no containerization, no CI/CD, no deployed environment. Fine for building against; all of §10 from the previous version of this doc (docker-compose, Postgres, KVKK data-residency review before Phase 2) is still the intended production shape, just not built yet.
+
+## 11. Security & compliance notes — partial
+
+- ✅ JWT auth, per-user `ChatSession`/`Document` ownership where applicable.
+- ✅ Adapters identify with a descriptive User-Agent; each external call has a bounded timeout so one slow site can't hang a request indefinitely.
+- 🚧 No rate-limit/circuit-breaker hardening beyond per-call timeouts — fine for on-demand query-time use, not for anything resembling bulk crawling.
+- 🚧 No PII masking before LLM calls yet — becomes required once UYAP case data (Phase 2) enters the RAG pipeline, not before.
+- 🚧 No per-tenant/org-level query scoping yet (Organization model exists but nothing uses it) — required before Phase 3's shared-folder/team features (product.md §8.7) ship.
+
+## 12. UYAP bridge (Phase 2) — pairing/sync backend ✅, extension partial
+
+Not part of the Django/Vue monorepo runtime — it must run in the lawyer's own browser, riding their already-authenticated UYAP Avukat Portal session. Product rationale in product.md §7; this is the technical shape.
+
+### 12.1 Pairing flow — ✅ built and verified
+
+1. Backend: `POST /api/v1/uyap/devices/` (authenticated as the lawyer) creates a `UyapBridgeDevice` row, returns a bearer token **shown once** (only its hash is stored — same pattern as an API key, not a session cookie).
+2. User pastes that token into the extension's options page on install.
+3. Every sync request the extension makes carries `Authorization: Bearer <device_token>`, resolved server-side to `UyapBridgeDevice.owner` — a completely separate credential from the user's own JWT login, so a compromised extension token can be revoked (`DELETE /api/v1/uyap/devices/<id>/`) without touching the user's account. Verified via curl: create → sync → revoke → subsequent sync correctly rejected (403).
+
+### 12.2 Extension shape — how it actually talks to UYAP (revised)
+
+The first version of this scraped table DOM with guessed CSS selectors. That was replaced after reading `avukat.uyap.gov.tr`'s own production JS bundle directly — it's a React SPA calling a real JSON API, and a content script has the same access to that API (and to the page's session tokens) the portal's own code does. Confirmed by static analysis of the shipped bundle (2026-07), not assumed:
+
+- **Auth**: the SPA keeps its session in three `localStorage` keys — `AdaletAuth`, `AdaletAuthAccess`, `AdaletApplicationName` — sent as identically-named request headers.
+- **Gateway**: `https://arasta.adalet.gov.tr/kapi/{service-name}/{path}` (prod). `POST`, JSON, body wrapped `{"data": {...}}`.
+- **Real endpoint paths found in the bundle**: `evrak-service/dosya/getDosyaListByKriter`, `evrak-service/dosya/getDosyaById`, `tarafvekil-service/getDosyaTarafListesiBase` (parties), `safahat-service/getPersonelSafahatListForMainMenu` (procedural history). A second, older `.ajx`-suffixed endpoint family also exists with names explicitly prefixed `AVUKAT_` (e.g. `avukatBirimDurusmalariSorgula_brd.ajx` for hearings) — confirmed to exist, base URL for that family not traced (lives in a separately-loaded chunk).
+- **What's still unverified**: the exact request-body ("kriter") fields `getDosyaListByKriter` expects and the exact response row shape — needs a real logged-in session to pin down. `extension/content/uyap-api.js` sends an empty criteria object and fails loudly (logs the full error response) rather than silently, since UYAP's backend (same framework family as karararama.yargitay.gov.tr — technical.md §3) tends to return descriptive Turkish validation errors, which is exactly the signal needed to close this last gap.
+
+```
+extension/
+  manifest.json         # MV3, content script matches avukat.uyap.gov.tr only,
+                         # host_permissions cover both that origin and arasta.adalet.gov.tr
+  background.js         # holds the device token (chrome.storage), owns the sync API calls to OUR backend
+  content/
+    uyap-api.js          # reads UYAP's own localStorage tokens, calls UYAP's gateway directly,
+                          # forwards results to background.js — no DOM reads at all
+  options.html/js        # paste-token setup screen
+```
+
+Still strictly read-only and still never touches UYAP credentials or e-imza — the difference from the first version is *how* it reads UYAP's data (its real API, with the lawyer's own already-issued session tokens) rather than *whether* it's read-only. See `extension/README.md` for the full confirmed/unconfirmed breakdown and how to close the remaining gap with a real account.
+
+### 12.3 Sync API (backend side)
+
+```
+POST /api/v1/uyap/sync/case-files/    { dosyalar: [...] }   → upsert CaseFile rows by uyap_dosya_no
+POST /api/v1/uyap/sync/case-files/<id>/hearings/   → upsert CaseHearing, feeds Deadline calendar (§4.2)
+POST /api/v1/uyap/sync/case-files/<id>/documents/  → upsert CaseDocumentSync, runs the SAME
+                                                       chunk/embed pipeline as public Document ingestion
+```
+
+Idempotent upserts throughout (keyed by `uyap_dosya_no` / UYAP's own evrak id) so the extension can just re-push everything it sees on every page load without needing its own diffing logic — simpler extension, server does the dedup.
+
+### 12.4 Explicitly not built in Phase 2
+
+Writing to UYAP (filing, submitting petitions) — a separate, later, deliberately-scoped decision per product.md §7.2, not an oversight.
+
+## 13. Open technical decisions
+
+- **Vector store / full-text engine:** still SQLite + Python keyword ranking. Move to Postgres+pgvector (or at least Postgres FTS) before corpus size makes the current `icontains`-over-all-rows approach slow — it's fine at hundreds of documents, not designed to be fine at hundreds of thousands.
+- **Embedding model:** not chosen yet — no embeddings are actually generated; `DocumentChunk.embedding` is an unused JSON placeholder. Needs a Turkish-quality bake-off (OpenAI `text-embedding-3`, Voyage multilingual, Cohere multilingual) feeding into the eval harness (§9) once that exists.
+- **AYM free-text search field:** unresolved (§3) — would need real browser devtools network capture to find, which isn't possible in this environment.
+- **AYM full-opinion text:** currently unfetched (PDF blob); would need a PDF-to-text step (e.g. `pypdf`) if the summary field (`kararKonusu`) proves insufficient for grounding.
+- **Bulk ingestion / scheduler:** no Celery, no scheduled crawl — needs a task queue decision before "backfill the whole archive" is a real project rather than "whatever's been searched for organically."
+- **`DeadlineRule` coverage and accuracy:** the lookup table in §4.2 needs review by someone with real Turkish civil-procedure expertise before it ships even as a "helpful reminder" — this is the single highest-liability piece of Phase 3 (product.md §12).
+- **Payment provider:** needs a Turkey-market decision (e.g. iyzico) before Phase 1 billing goes live.

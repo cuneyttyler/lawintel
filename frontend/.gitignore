@@ -1,0 +1,7 @@
+dist/
+node_modules/
+.env
+!.env.development
+
+# Auto-generated on every `make tunnel-cf` run with that run's random URL
+.env.cftunnel

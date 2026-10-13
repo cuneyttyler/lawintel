@@ -1,0 +1,247 @@
+export interface User {
+  id: string
+  email: string
+  username: string
+  first_name: string
+  last_name: string
+  tier: 'free' | 'pro' | 'enterprise'
+  default_response_mode: 'plain' | 'professional'
+  organization: string | null
+  is_staff: boolean
+}
+
+export interface Country {
+  code: string
+  name: string
+  locale: string
+}
+
+export interface Source {
+  id: number
+  key: string
+  name: string
+  country: Country
+  source_type: string
+  base_url: string
+  last_synced_at: string | null
+  is_active: boolean
+}
+
+export type DocType = 'decision' | 'legislation'
+
+export interface DocumentListItem {
+  id: string
+  title: string
+  doc_type: DocType
+  source_name: string
+  source_key: string
+  country: string
+  court_chamber: string
+  decision_date: string | null
+  esas_no: string
+  karar_no: string
+  snippet: string
+  duplicate_count: number
+}
+
+export interface LegislationArticle {
+  id: string
+  article_no: string
+  text: string
+}
+
+export interface CitationLinkOut {
+  id: string
+  to_document: string | null
+  to_document_title: string | null
+  to_article: string | null
+  to_article_ref: string | null
+  citation_text: string
+}
+
+export interface DocumentDetail extends DocumentListItem {
+  url: string
+  full_text: string
+  summary: string
+  fetched_at: string
+  articles: LegislationArticle[]
+  citations_out: CitationLinkOut[]
+}
+
+export interface Paginated<T> {
+  count: number
+  next: string | null
+  previous: string | null
+  results: T[]
+  fallback?: boolean
+  deep_search?: boolean
+}
+
+export interface Citation {
+  index: number
+  document_id: string
+  title: string
+  source: string
+  url: string
+  ref: string
+  snippet: string
+}
+
+export interface ChatMessage {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  citations: Citation[]
+  created_at: string
+}
+
+export interface ChatSession {
+  id: string
+  title: string
+  scope_document: string | null
+  scope_matter: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface ChatSessionDetail extends ChatSession {
+  messages: ChatMessage[]
+}
+
+// --- Practice management (product.md §8) ---
+
+export type MatterStage = 'on_inceleme' | 'dilekce_hazirligi' | 'durusma_bekleniyor' | 'karar' | 'kapanis'
+
+export interface Matter {
+  id: string
+  title: string
+  stage: MatterStage
+  case_file: string | null
+  client_name: string
+  notes: string
+  created_at: string
+  updated_at: string
+}
+
+export interface MatterLink {
+  id: string
+  matter: string
+  document: string | null
+  document_detail: DocumentListItem | null
+  chat_session: string | null
+  created_at: string
+}
+
+export interface MatterDetail extends Matter {
+  links: MatterLink[]
+}
+
+export interface Folder {
+  id: string
+  name: string
+  parent: string | null
+  shared_with_org: boolean
+  item_count: number
+  created_at: string
+}
+
+export interface LibraryItem {
+  id: string
+  folder: string | null
+  document: string
+  document_detail: DocumentListItem
+  note: string
+  tags: string[]
+  created_at: string
+}
+
+export interface DeadlineRule {
+  key: string
+  name: string
+  base_event: string
+  offset_days: number
+  description: string
+}
+
+export type DeadlineStatus = 'pending' | 'done' | 'dismissed'
+export type DeadlineSource = 'auto' | 'rule' | 'manual'
+
+export interface Deadline {
+  id: string
+  matter: string | null
+  title: string
+  due_date: string
+  rule: string | null
+  rule_detail: DeadlineRule | null
+  source: DeadlineSource
+  reminder_offsets: number[]
+  status: DeadlineStatus
+  created_at: string
+}
+
+export interface PetitionTemplate {
+  key: string
+  title: string
+  category: string
+  body_template: string
+  merge_fields: string[]
+}
+
+export interface NispiVekaletUcretiResult {
+  dava_degeri: number
+  total_fee: number
+  breakdown: { from: number; to: number; rate_percent: number; fee: number }[]
+}
+
+export interface YasalFaizResult {
+  principal: number
+  annual_rate_percent: number
+  days: number
+  interest: number
+  total: number
+}
+
+export interface IcraHarciResult {
+  tutar: number
+  rate_percent: number
+  harc: number
+}
+
+// --- UYAP bridge (product.md §7) ---
+
+export interface UyapBridgeDevice {
+  id: string
+  name: string
+  created_at: string
+  last_sync_at: string | null
+  revoked_at: string | null
+}
+
+export interface UyapBridgeDeviceCreated extends UyapBridgeDevice {
+  token: string
+}
+
+export interface CaseHearing {
+  id: string
+  hearing_date: string
+  note: string
+  source: string
+}
+
+export interface CaseDocumentSync {
+  id: string
+  uyap_evrak_id: string
+  title: string
+  fetched_at: string
+}
+
+export interface CaseFile {
+  id: string
+  uyap_dosya_no: string
+  mahkeme: string
+  dosya_turu: string
+  taraflar: Record<string, string>[]
+  last_synced_at: string
+  hearings: CaseHearing[]
+  synced_documents: CaseDocumentSync[]
+}

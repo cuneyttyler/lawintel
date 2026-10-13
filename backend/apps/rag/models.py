@@ -1,0 +1,105 @@
+import uuid
+
+from django.conf import settings
+from django.db import models
+
+from .crypto import decrypt, encrypt
+
+
+class AIProviderConfig(models.Model):
+    """Which LLM provider/model/key the chat assistant (apps.rag.services)
+    actually calls — admin-configurable (product.md, direct feedback: "add
+    an admin panel with settings for our cloud API... give several options
+    - OpenAI, Anthropic, Google, MistralAI") instead of hardcoded to
+    Anthropic via the ANTHROPIC_API_KEY env var. Only one row is active at a
+    time; save() enforces that so callers can just query is_active=True
+    without a race between two "active" rows."""
+
+    class Provider(models.TextChoices):
+        ANTHROPIC = 'anthropic', 'Anthropic'
+        OPENAI = 'openai', 'OpenAI'
+        GOOGLE = 'google', 'Google (Gemini)'
+        MISTRAL = 'mistral', 'Mistral AI'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    provider = models.CharField(max_length=20, choices=Provider.choices)
+    model = models.CharField(max_length=100)
+    # Encrypted at rest (apps.rag.crypto) — never serialized back to the
+    # client in plaintext; API responses only ever show a masked hint.
+    api_key_encrypted = models.TextField()
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True
+    )
+
+    class Meta:
+        ordering = ['-updated_at']
+
+    def __str__(self):
+        return f'{self.get_provider_display()} — {self.model}'
+
+    def set_api_key(self, raw_key: str) -> None:
+        self.api_key_encrypted = encrypt(raw_key)
+
+    def get_api_key(self) -> str:
+        return decrypt(self.api_key_encrypted)
+
+    def masked_key_hint(self) -> str:
+        try:
+            raw = self.get_api_key()
+        except ValueError:
+            return '(çözülemedi)'
+        return f'{"•" * 6}{raw[-4:]}' if len(raw) > 4 else '••••'
+
+    def save(self, *args, **kwargs):
+        if self.is_active:
+            AIProviderConfig.objects.exclude(pk=self.pk).update(is_active=False)
+        super().save(*args, **kwargs)
+
+
+class ChatSession(models.Model):
+    """A conversation. `scope_document` narrows retrieval to one decision/case
+    file for the contextual-chat mode (product.md §5.1); null means global chat."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='chat_sessions')
+    title = models.CharField(max_length=255, blank=True)
+    scope_document = models.ForeignKey(
+        'documents.Document', null=True, blank=True, on_delete=models.SET_NULL, related_name='+'
+    )
+    # Matter-scoped chat (product.md §8.1): retrieval also draws on the
+    # matter's synced UYAP evrak, not just public karar/mevzuat.
+    scope_matter = models.ForeignKey(
+        'practice.Matter', null=True, blank=True, on_delete=models.SET_NULL, related_name='+'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-updated_at']
+
+    def __str__(self):
+        return self.title or str(self.id)
+
+
+class ChatMessage(models.Model):
+    class Role(models.TextChoices):
+        USER = 'user', 'User'
+        ASSISTANT = 'assistant', 'Assistant'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    session = models.ForeignKey(ChatSession, on_delete=models.CASCADE, related_name='messages')
+    role = models.CharField(max_length=20, choices=Role.choices)
+    content = models.TextField()
+    # [{document_id, title, chunk_text, url}, ...] — resolved sources shown to the
+    # user per product.md §5.1 "show the retrieval, not just the answer"
+    citations = models.JSONField(default=list, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at']
+
+    def __str__(self):
+        return f'{self.role}: {self.content[:40]}'

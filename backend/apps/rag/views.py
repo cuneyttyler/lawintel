@@ -1,0 +1,141 @@
+import json
+
+from django.http import StreamingHttpResponse
+from django.shortcuts import get_object_or_404
+from rest_framework import permissions, viewsets
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from . import providers
+from .models import AIProviderConfig, ChatMessage, ChatSession
+from .providers import ProviderError
+from .serializers import AIProviderConfigSerializer, ChatSessionDetailSerializer, ChatSessionSerializer
+from .services import stream_answer
+
+
+class ChatSessionViewSet(viewsets.ModelViewSet):
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = ChatSessionSerializer
+
+    def get_queryset(self):
+        return ChatSession.objects.filter(owner=self.request.user)
+
+    def get_serializer_class(self):
+        if self.action == 'retrieve':
+            return ChatSessionDetailSerializer
+        return super().get_serializer_class()
+
+    def perform_create(self, serializer):
+        serializer.save(owner=self.request.user)
+
+
+def _sse(event: dict) -> bytes:
+    return f'data: {json.dumps(event, ensure_ascii=False)}\n\n'.encode('utf-8')
+
+
+class ChatAskStreamView(APIView):
+    """SSE stream for one question: retrieving -> sources -> token* -> done
+    (product.md §5.1 'show the retrieval, not just the answer', now visible
+    to the user as it happens rather than only after the full answer lands).
+    """
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, session_id):
+        session = get_object_or_404(ChatSession, id=session_id, owner=request.user)
+        question = (request.data.get('question') or '').strip()
+        if not question:
+            return Response({'detail': 'question alanı zorunludur.'}, status=400)
+        mode = request.data.get('mode') or request.user.default_response_mode
+
+        user_msg = ChatMessage.objects.create(session=session, role=ChatMessage.Role.USER, content=question)
+        if not session.title:
+            session.title = question[:60]
+            session.save(update_fields=['title'])
+
+        country = session.scope_document.source.country_id if session.scope_document else None
+
+        def event_stream():
+            yield _sse({'type': 'user_message', 'id': str(user_msg.id)})
+            full_text, citations = '', []
+            try:
+                for event in stream_answer(
+                    question, mode=mode, country=country,
+                    scope_document=session.scope_document, scope_matter=session.scope_matter,
+                ):
+                    if event['type'] == 'done':
+                        full_text, citations = event['full_text'], event['citations']
+                    yield _sse(event)
+            finally:
+                if full_text:
+                    assistant_msg = ChatMessage.objects.create(
+                        session=session, role=ChatMessage.Role.ASSISTANT,
+                        content=full_text, citations=citations,
+                    )
+                    session.save(update_fields=['updated_at'])
+                    yield _sse({'type': 'saved', 'id': str(assistant_msg.id)})
+
+        response = StreamingHttpResponse(event_stream(), content_type='text/event-stream')
+        response['Cache-Control'] = 'no-cache'
+        response['X-Accel-Buffering'] = 'no'
+        return response
+
+
+# --- Admin panel: AI provider configuration -------------------------------
+# Direct feedback: "add an admin panel with settings for our cloud API...
+# give several options - OpenAI, Anthropic, Google, MistralAI etc." All
+# three views below are IsAdminUser-only (request.user.is_staff) — this is
+# a credential management surface, not a user-facing setting.
+
+class AIProviderListView(APIView):
+    """Static — the 4 supported providers are a code-level fact (each needs
+    its own integration in apps.rag.providers), not something to derive
+    from anywhere at runtime."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def get(self, request):
+        return Response([{'value': v, 'label': l} for v, l in AIProviderConfig.Provider.choices])
+
+
+class AIProviderModelsView(APIView):
+    """Real models the given key can actually use, fetched live from the
+    provider's own API — not a hardcoded list that goes stale the moment a
+    provider ships something new (same reasoning as ChamberListView/
+    NormTypeListView in apps.documents.views). The key is passed directly
+    in this one request, not persisted — the admin panel calls this before
+    the config is saved, to populate the model dropdown."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def get(self, request):
+        provider = request.query_params.get('provider', '')
+        api_key = request.query_params.get('api_key', '')
+        if not provider or not api_key:
+            return Response({'detail': 'provider ve api_key gereklidir.'}, status=400)
+        try:
+            models = providers.list_models(provider, api_key)
+        except ProviderError as exc:
+            return Response({'detail': f'Sağlayıcıdan model listesi alınamadı: {exc}'}, status=400)
+        except Exception as exc:
+            return Response({'detail': f'Beklenmeyen hata: {exc}'}, status=502)
+        return Response({'models': models})
+
+
+class AIProviderConfigView(APIView):
+    """GET the active config (key masked); POST to save a new one and make
+    it active (AIProviderConfig.save() deactivates any previous row)."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def get(self, request):
+        config = AIProviderConfig.objects.filter(is_active=True).first()
+        if config is None:
+            return Response(None)
+        return Response(AIProviderConfigSerializer(config).data)
+
+    def post(self, request):
+        serializer = AIProviderConfigSerializer(data=request.data, context={'request': request})
+        serializer.is_valid(raise_exception=True)
+        instance = serializer.save()
+        return Response(AIProviderConfigSerializer(instance).data, status=201)

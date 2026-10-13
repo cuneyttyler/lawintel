@@ -1,0 +1,179 @@
+# Hukuk Asistanı — feature inventory
+
+A list of every feature the app implements, grouped by screen, for use as a manual testing reference.
+
+It was compiled on 2026-10-13 by reading the routes, views and API code. Nothing was run to produce it, so it describes what the code implements, not what is confirmed working.
+
+There are no automated tests: every `tests.py` in the backend is an empty stub.
+
+Local URLs: frontend `http://localhost:5181/`, API `http://127.0.0.1:5001/api/v1/`, Django admin `http://127.0.0.1:5001/admin/`. API paths below are relative to the API base.
+
+## 1. Authentication and session
+
+- **Register** (`/register`): username, email, password. It logs you in automatically, and Django password validators apply (minimum length, common password, numeric-only, similar to user attributes).
+- **Login** (`/login`): email and password, with an error message on bad credentials.
+- **Redirect after login**: an unauthenticated visit to a protected URL goes to `/login?redirect=…` and returns there after login.
+- **Public-page guard**: logged-in users visiting `/login` or `/register` are sent to search.
+- **Token refresh**: an expired access token (8 hours) is silently refreshed on a 401 and the request retried. The refresh token lasts 14 days.
+- **Session persistence**: tokens live in localStorage, so a reload keeps you logged in. An invalid token clears the session.
+- **Logout**: the "Çıkış" button in the sidebar.
+- **Staff guard**: `/admin/*` routes redirect non-staff users to search, and the "Admin Paneli" nav link is hidden for them.
+
+## 2. App shell
+
+Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
+
+- Left nav with seven items (Karar Arama, Mevzuat Arama, AI Sohbet, Dosyalarım, Kütüphane, Görevler, Hesaplama Araçları), plus Admin Paneli (staff only) and Ayarlar.
+- Active-item highlighting. "Dosyalarım" stays active on the matter detail page.
+- User footer showing an initials avatar, email and tier label (Ücretsiz / Pro / Kurumsal).
+- `/` redirects to `/arama`.
+
+## 3. Karar Arama (`/arama`)
+
+- **Free-text search** over decisions only, with an initial unfiltered listing on page load.
+- **Exact phrase** with a `"quoted query"`.
+- **Turkish diacritic folding**: `guncellenmesi` matches `güncellenmesi`.
+- **Filters**, each re-running the search on change:
+  - court/source dropdown;
+  - chamber (daire) dropdown, which reloads when the source changes;
+  - date from / date to.
+- **Sort toggle**: En alakalı / En yeni.
+- **Direct Esas No / Karar No lookup**: a collapsible section with a "Bul" button. Either field works alone.
+- **Live three-step progress box**: own database → live Yargıtay/Danıştay/AYM/mevzuat.gov.tr → rerank.
+- **Live source search**: hits from the government sites are saved into the local index. Each phase has roughly a 10-second budget so a slow site doesn't block results.
+- **Embedding rerank**: runs on relevance sort, is skipped on "En yeni", and falls back to keyword order if the embedding fails.
+- **Result notices**: result count, "expanded by live search and reranked", and "no exact match, showing closest".
+- **Duplicate collapsing**: a "+N benzer karar" badge on the card.
+- **Result card**: type badge, source, chamber, date, E./K. numbers, and a snippet centred on the query. Clicking opens the detail page.
+- **Empty state** message.
+- **Result cap**: 20 results, with no pagination in the UI.
+
+## 4. Mevzuat Arama (`/mevzuat`)
+
+- Same search, progress box, notices and sort toggle as Karar Arama, restricted to legislation.
+- Norm-type filter (Kanunlar, Yönetmelikler, …) populated from indexed data.
+
+## 5. Document detail (`/karar/:id`)
+
+- Metadata header, full text, "Maddeler" list (legislation articles), and "Atıf Yapılan Kaynaklar" with links to cited documents.
+- **"Kütüphaneye ekle"**: changes to "✓ Kaydedildi". Saving the same document twice hits a uniqueness constraint in the backend, so test the second click.
+- **"Bu belge hakkında soru sor"**: creates a chat scoped to that document and navigates to it.
+- **"← Aramaya dön"**: always goes to Karar Arama, even from a mevzuat document.
+
+## 6. AI Sohbet (`/sohbet`, `/sohbet/:id`)
+
+- **New chat**: a session is created on the first message and titled from the first 60 characters of the question.
+- **Session history sidebar**: lists sessions, switches between them, and reloads saved messages and citations.
+- **Streaming answer**: a retrieval progress box, then the sources, then tokens with a blinking cursor. Input is disabled while streaming.
+- **Response mode** selector per question: Sade dil / Hukukçu modu, defaulting to the user setting.
+- **Citation chips**: expand to show source, reference and snippet, with a "Kaynağın tamamını görüntüle" link.
+- **Document-scoped chat**: answers only from that document, with a banner.
+- **Matter-scoped chat**: answers from the matter's synced UYAP documents plus linked decisions, with a banner.
+- **No sources found**: a fixed "could not find a relevant source" reply.
+- **No AI provider configured**: a reply saying so, while still listing the retrieved sources.
+- **Provider error**: shown as a "⚠️" message.
+- **Empty state** greeting with the user's name, and a legal disclaimer under the input.
+- **Single-turn questions**: each question is sent to the model on its own, without earlier turns as context.
+
+## 7. Dosyalarım (`/dosyalarim`, `/dosyalarim/:id`)
+
+- **Kanban board** with five stage columns (Ön İnceleme, Dilekçe Hazırlığı, Duruşma Bekleniyor, Karar, Kapanış), per-column counts and an empty "Boş" placeholder.
+- **Create matter**: title is required, client is optional.
+- **Move stage** via the dropdown on the card.
+- **UYAP badge** on matters linked to a synced case file, and a hint text when there are none.
+- **Matter detail**:
+  - stage badge, title and client;
+  - UYAP block (dosya no, mahkeme, hearings, synced documents) when linked;
+  - deadlines for this matter, with a "Tümünü gör" link;
+  - notes, with edit and save;
+  - linked decisions;
+  - "Bu dosya hakkında soru sor".
+
+## 8. Kütüphane (`/kutuphane`)
+
+- List of saved documents, with a "Tümü" view and a per-folder filter showing item counts.
+- Create folder (Enter or ✓).
+- Remove an item ("Kaldır").
+- Note and tags are displayed when present.
+- Empty state message.
+
+## 9. Görevler (`/gorevler`)
+
+- Deadline list sorted by due date, showing "N gün kaldı / N gün geçti", the matter name, and `kural` / `UYAP` source badges.
+- Filter: Bekleyenler / Tümü.
+- **Manual task**: title, date and an optional matter.
+- **Rule-based deadline**: pick a rule and a base date, with an optional matter. The due date is the base date plus the rule's days, and the rule description appears under the form.
+- Mark as done (✓ Tamam) or dismissed (✕). Non-pending rows are dimmed.
+- Disclaimer banner.
+
+## 10. Hesaplama Araçları (`/hesaplama-araclari`)
+
+- **Vekalet Ücreti**: a case value gives a total and a per-bracket breakdown table (example brackets of 16 / 15 / 14 / 14.7 / 10%).
+- **Yasal Faiz**: principal, annual rate (default 9), start and end dates give days, interest and total. An end date before the start date should return an error.
+- **İcra Harcı**: amount and rate (default 4.55) give the fee.
+- TRY currency formatting and a disclaimer banner.
+- Every run is saved as a history record, viewable only in Django admin.
+
+## 11. Ayarlar (`/ayarlar`)
+
+- Account info: email and plan.
+- Default AI response mode: save, with a "Kaydedildi ✓" confirmation.
+- **UYAP Bağlantısı**:
+  - create a device token, shown once with a "Kapat" button;
+  - device list with last-sync time;
+  - revoke ("İptal et").
+
+## 12. Admin Paneli (staff only)
+
+### Crawler tab (`/admin/crawler`)
+
+- Source picker.
+- Keyword textarea, hidden for AYM (which crawls the full archive). Leaving it blank uses the default keyword list.
+- Max pages (1–300) and page size (1–100).
+- Start crawl.
+- Job history with status, progress note, counts, requester and error log, refreshing every 4 seconds while a job is running.
+
+### LLM Ayarları tab (`/admin/llm`)
+
+- Provider picker: Anthropic, OpenAI, Google, Mistral.
+- API key field with show/hide.
+- "Modelleri Getir", which fetches the live model list from the provider and surfaces provider errors.
+- "Kaydet ve Etkinleştir".
+- Active-config banner with a masked key (last 4 characters).
+- Falls back to the `ANTHROPIC_API_KEY` environment variable when nothing is configured.
+
+### Django admin (`:5001/admin/`)
+
+- CRUD for users, organizations, countries, sources, documents, citation links, matters, folders, library items, deadline rules, deadlines, petition templates, fee calculations, chat sessions, UYAP devices and case files.
+- A second crawler start form on the CrawlJob list.
+
+## 13. UYAP browser extension
+
+Source: [extension/](../extension/)
+
+- **Popup**: paste the device token and optionally an API address, save, and see a "Bağlı" status.
+- **Content script** on `avukat.uyap.gov.tr`: reads the UYAP session and pulls the case-file list 2 seconds after load and every 5 minutes. The extension's own README says the request body and field mapping are unverified against a real UYAP session.
+- **Sync endpoints** (device-token auth):
+  - `POST /uyap/sync/case-files/`: idempotent upsert by dosya no;
+  - `POST /uyap/sync/case-files/<id>/hearings/`: replace-all for UYAP-sourced rows;
+  - `POST /uyap/sync/case-files/<id>/documents/`: upsert by evrak id.
+- A revoked or invalid token is rejected, and each sync updates the device's last-sync time.
+
+## 14. Backend-only features (no UI, test via the API)
+
+- **Petition templates**: `GET /practice/templates/` and `POST /practice/templates/<key>/render/` with merge-field substitution.
+- **Link a document to a matter**: `POST /practice/matter-links/`. This is the only way "Bağlantılı Kararlar" gets populated.
+- **Library**: setting note, tags or folder on save; renaming and deleting folders; nested folders.
+- **Matter**: delete, and edit title or client.
+- **Chat session**: rename and delete.
+- **Deadline**: edit, delete and custom reminder offsets. Offsets are stored only; nothing sends reminders.
+- **Paginated search**: `GET /documents/`, the non-streaming variant.
+- **Vekalet calculator** with custom brackets.
+- **Reference and health endpoints**: `GET /health/`, `/jurisdictions/countries/`, `/jurisdictions/sources/`, `/uyap/case-files/`.
+- **Data isolation**: matters, links, folders, library items, deadlines, chat sessions, devices and case files are all filtered to the owner. Test that user B cannot read user A's IDs.
+- **Management commands**: `seed_sample_data`, `seed_practice_data`, `seed_demo_uyap_data --email`, `backfill_normalized_text`.
+
+## Known gaps
+
+- **UYAP hearings never become tasks.** The Görevler page says synced hearings are listed there, but no code creates deadlines from them. The `UYAP` badge can only appear on a row made in Django admin.
+- **The extension only sends the case-file list.** The hearings and documents sync endpoints work, but nothing in the content script calls them. Exercise them with curl or the `seed_demo_uyap_data` command.

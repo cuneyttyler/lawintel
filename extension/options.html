@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="utf-8" />
+    <title>Hukuk Asistanı — UYAP Köprüsü</title>
+    <style>
+      body { font: 14px system-ui, sans-serif; width: 320px; padding: 16px; color: #1c1c1f; }
+      h1 { font-size: 15px; margin: 0 0 4px; }
+      p { color: #6b6b74; font-size: 12px; line-height: 1.5; }
+      label { display: block; margin: 12px 0 4px; font-weight: 600; }
+      input { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid #ccc; border-radius: 6px; }
+      button { margin-top: 12px; width: 100%; padding: 8px; border: none; border-radius: 6px; background: #1e3a5f; color: white; font-weight: 600; cursor: pointer; }
+      #status { margin-top: 10px; font-size: 12px; }
+    </style>
+  </head>
+  <body>
+    <h1>⚖️ Hukuk Asistanı — UYAP Köprüsü</h1>
+    <p>
+      Hukuk Asistanı hesabınızda <strong>Ayarlar → UYAP Bağlantısı</strong> üzerinden bir cihaz
+      token'ı oluşturun ve buraya yapıştırın. Bu eklenti UYAP'a hiçbir şey yazmaz, e-imzanıza
+      erişmez, sadece zaten görüntülediğiniz sayfalardaki dosya bilgilerini okur.
+    </p>
+    <label for="apiBase">API Adresi</label>
+    <input id="apiBase" placeholder="http://127.0.0.1:5001/api/v1" />
+    <label for="token">Cihaz Token'ı</label>
+    <input id="token" placeholder="Hukuk Asistanı'ndan kopyaladığınız token" />
+    <button id="save">Kaydet</button>
+    <div id="status"></div>
+    <script src="options.js"></script>
+  </body>
+</html>

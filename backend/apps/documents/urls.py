@@ -1,0 +1,17 @@
+from django.urls import path
+
+from .views import (
+    ChamberListView,
+    DocumentDetailView,
+    DocumentSearchStreamView,
+    DocumentSearchView,
+    NormTypeListView,
+)
+
+urlpatterns = [
+    path('', DocumentSearchView.as_view(), name='document-search'),
+    path('search-stream/', DocumentSearchStreamView.as_view(), name='document-search-stream'),
+    path('chambers/', ChamberListView.as_view(), name='document-chambers'),
+    path('norm-types/', NormTypeListView.as_view(), name='document-norm-types'),
+    path('<uuid:pk>/', DocumentDetailView.as_view(), name='document-detail'),
+]

@@ -1,0 +1,285 @@
+# Development plan — v2
+
+The engineering plan for building what [product-v2.md](product-v2.md) specifies. It gives the technical decisions, the phases in build order, the tasks in each phase with the files they touch, and the condition for calling each phase finished.
+
+Written on 2026-10-13 against the code as it stood that day. [features.md](features.md) describes the current behaviour; [technical.md](technical.md) describes the current architecture, though parts of it predate the crawler and embedding work.
+
+There are no time estimates here. Phase 2's crawl is the only item whose length is set by something other than effort: it runs for weeks whatever we do.
+
+## 1. Starting point
+
+Facts about the codebase that shape the plan:
+
+- **The repository has no commits.** Everything is untracked on `master`.
+- **No automated tests exist.** Every `tests.py` is an empty stub.
+- **SQLite is the database.** Search is substring matching (`icontains`) on a `normalized_text` column, ranked in Python.
+- **Embeddings are JSON arrays** on `Document.embedding`, compared in Python. `DocumentChunk` exists and is unused.
+- **The crawler runs as a daemon thread** inside the web process ([crawler.py](../backend/apps/ingestion/crawler.py)). A server restart kills a running crawl.
+- **Streaming uses the Django development server.** Search and chat hold a connection open per request.
+- **Chat is single-turn** and sends the first 1,500 characters of each source ([services.py](../backend/apps/rag/services.py)).
+- **The extension's UYAP request and field mapping are unverified guesses** ([uyap-api.js](../extension/content/uyap-api.js)).
+- **Tier is a field on `User` with no enforcement.** There is no billing, no quota, no email sending, no password reset.
+
+## 2. Technical decisions
+
+These are proposals. Each one is settled in Phase 0 before work that depends on it starts.
+
+| Area | Proposal | Reason |
+|---|---|---|
+| Database | PostgreSQL 16 | Needed for full-text search and vector search at a million documents. |
+| Full-text search | PostgreSQL `tsvector` with the built-in `turkish` configuration, plus the existing diacritic-folded column for typed-without-accents queries | Gives stemming and ranked matching without a separate search server. Revisit a dedicated engine only if latency targets are missed. |
+| Vector search | `pgvector` with an HNSW index on a document-level embedding | One store for text and vectors. |
+| Embedding model | Keep `intfloat/multilingual-e5-small` (384 dimensions) for launch | Already integrated and self-hosted. A quality comparison against larger models belongs with the Phase 4 benchmark, when there is something to measure with. |
+| Passage retrieval | Split and rank passages at query time, for the top documents only | Storing passage vectors for a million decisions means tens of millions of vectors. Ranking passages of the 10 to 20 retrieved documents on the fly avoids that and needs no backfill. |
+| Background jobs | Celery with Redis, Celery Beat for schedules | Crawls must survive restarts, be resumable, and run on a schedule. |
+| Web server | ASGI (uvicorn) behind a reverse proxy | Streaming responses tie up one synchronous worker each. |
+| File storage | S3-compatible object storage | Uploaded documents and generated exports must not live on the web server's disk. |
+| Backend tests | pytest, pytest-django, factory_boy, respx for mocking `httpx` | The adapters and providers all use `httpx`. |
+| Browser tests | Playwright | |
+| CI | GitHub Actions | |
+| Local environment | Docker Compose for PostgreSQL, Redis and object storage | Removes the dependence on one Windows machine's disk and memory limits recorded in `product.md` §14.2. |
+| Email | A transactional email provider, chosen in Phase 7 | Needed for verification, password reset and reminders. |
+| Payments | A Turkish provider (iyzico is the usual choice), chosen in Phase 7 | |
+
+## 3. Phases
+
+Phases are in dependency order. Section 4 says what can run side by side.
+
+### Phase 0 — Foundations
+
+**Goal:** a repository, a database and a job runner that the rest can be built on.
+
+- [ ] Review what should not be committed: `frontend/.env.cftunnel`, `frontend/.env.tunnel`, `admin_index_debug.html`, log and pid files. Update `.gitignore`.
+- [ ] Make the first commit and push to a remote. Rename `master` to `main`.
+- [ ] Add Docker Compose with PostgreSQL (with `pgvector`), Redis and an S3-compatible store.
+- [ ] Split [settings.py](../backend/config/settings.py) into base, development, test and production. Read every secret from the environment.
+- [ ] Switch the database to PostgreSQL. Run the existing migrations against it and fix anything SQLite-specific.
+- [ ] Add Celery and Celery Beat. Add a worker and a beat process to Compose and to the Makefile.
+- [ ] Move the web process to ASGI and confirm both streaming endpoints still stream.
+- [ ] Set up pytest with a first passing test, factories for `User`, `Source` and `Document`.
+- [ ] Add a CI workflow: lint, type-check the frontend, run backend tests.
+- [ ] Update the README, which still describes the app as seed-data only.
+
+**Finished when:** a fresh clone starts with one command, CI runs on every push, and the app works as before on PostgreSQL.
+
+### Phase 1 — Test baseline for existing features
+
+**Goal:** tests around current behaviour, so the rewrites in Phases 2 to 4 can be made safely. Tests for search ranking and chat internals wait until those are rebuilt; everything else is tested now.
+
+- [ ] Authentication: register, password validation, login, refresh, `me` read and update.
+- [ ] Data isolation: for matters, matter links, folders, library items, deadlines, chat sessions, devices and case files, a second user gets 404 on read, update and delete.
+- [ ] Practice: matter create, update, stage change; folder and library item create, filter and delete; deadline create, from-rule calculation, status change; template render.
+- [ ] Calculators: hand-checked values for all three, bracket boundaries, end date before start date, missing and non-numeric input.
+- [ ] UYAP sync endpoints: upsert idempotency, hearing replace-all, document upsert, revoked token rejected, another user's case file rejected.
+- [ ] Admin endpoints: non-staff users get 403 on crawl jobs and AI configuration.
+- [ ] Document search filters: source, chamber, date range, norm type, esas and karar number, sort order, duplicate collapsing.
+- [ ] Adapters: record one real search response and one real document response per source, and replay them through each adapter.
+- [ ] Fix the three known defects from `features.md`:
+  - saving a document to the library twice fails silently ([DocumentDetailView.vue](../frontend/src/views/DocumentDetailView.vue));
+  - "← Aramaya dön" ignores the document type;
+  - the Görevler page text describes hearings that never appear (resolved properly in Phase 5; correct the text now).
+- [ ] First Playwright test: register, search, open a decision.
+
+**Finished when:** every API endpoint outside search ranking and chat generation has a success test and a failure test, and CI runs them.
+
+### Phase 2 — Corpus pipeline
+
+**Goal:** a million-document corpus that keeps itself current. Start this as early as possible, because the backfill runs for weeks.
+
+Schema and storage:
+
+- [ ] Add a `search_vector` column and GIN index to `Document`, populated on save.
+- [ ] Replace the JSON `embedding` with a `pgvector` column and HNSW index. Migrate existing values.
+- [ ] Add resume state to `CrawlJob`: current keyword index, current page, task id, a `paused` status.
+- [ ] Add a `SearchMiss` model recording queries that returned nothing locally.
+- [ ] Update `Source.last_synced_at` at the end of every successful crawl.
+
+Crawler:
+
+- [ ] Convert [crawler.py](../backend/apps/ingestion/crawler.py) to Celery tasks, one unit of work per keyword-and-page so a job can stop and resume.
+- [ ] Add per-source rate limiting, retry with backoff, and a circuit breaker that pauses a source after repeated failures.
+- [ ] Move embedding out of the crawl loop into its own batched task, so a slow model never stalls crawling.
+- [ ] Add pause, resume and cancel to the API ([ingestion/views.py](../backend/apps/ingestion/views.py)) and the admin crawler tab.
+- [ ] Add a daily incremental crawl per source through Celery Beat.
+
+Coverage:
+
+- [ ] Investigate whether Yargıtay and Danıştay can be enumerated by chamber and year or by esas-number range. Record the finding in `technical.md`. This decides whether full coverage is possible.
+- [ ] Investigate a crawlable source for regional appeal court (BAM/BİM) decisions, and add an adapter if one exists.
+- [ ] Build the seed-keyword list from statute article headings, chamber names and legal topic lists. Feed `SearchMiss` terms into it.
+- [ ] Add PDF text extraction to the AYM adapter ([adapters.py](../backend/apps/search/adapters.py)) so full opinions are stored.
+- [ ] Add near-duplicate grouping by embedding similarity, alongside the existing content hash.
+- [ ] Extract citations between decisions and to statute articles at ingestion, and populate `CitationLink`. Later features (cited-article filter, citation counts) depend on it.
+
+Visibility:
+
+- [ ] Coverage dashboard in the admin panel: counts per source and chamber, date range, last successful crawl, failures, embedding backlog.
+- [ ] A coverage endpoint for the user-facing "last updated" line.
+
+Run:
+
+- [ ] Measure crawl and embedding throughput on the first 50,000 documents and size the workers from the result. Decide whether the backfill needs a GPU.
+- [ ] Run the AYM full backfill, the mevzuat.gov.tr backfill, then the Yargıtay and Danıştay backfill.
+
+**Finished when:** the coverage targets in `product-v2.md` §2 are met, and incremental crawls have run unattended for two weeks.
+
+### Phase 3 — Search
+
+**Goal:** local-first search under one second, live search only as a fallback. Depends on Phase 2's schema, not on the backfill being complete.
+
+- [ ] Rewrite `search_pipeline` in [retrieval.py](../backend/apps/search/retrieval.py): full-text and vector candidates fetched in the database and fused into one ranking.
+- [ ] Keep exact-phrase search and the esas and karar number lookup as separate precise paths.
+- [ ] Change the live-search rule: run it only when local results fall below a configurable minimum (zero at launch), when an esas or karar lookup misses, or when the request carries an explicit `live=true`.
+- [ ] Apply the same rule to `retrieve_with_progress`, which the chat uses.
+- [ ] Record a `SearchMiss` whenever the local stage returns nothing.
+- [ ] Add pagination to the streaming search endpoint and remove the 20-result cap ([documents/views.py](../backend/apps/documents/views.py)).
+- [ ] Frontend: show the progress box only when live search runs; add the "search live sources too" button; add paging; show source freshness. Affects [SearchView.vue](../frontend/src/views/SearchView.vue) and [MevzuatSearchView.vue](../frontend/src/views/MevzuatSearchView.vue).
+- [ ] Tests: a query with local matches makes no outbound request; a query with none triggers live search; ranking tests on a fixed fixture corpus.
+- [ ] Load-test search against the real corpus and tune indexes.
+
+**Finished when:** the first page returns in under one second at the 95th percentile on the full corpus, and both live-search behaviours are covered by tests.
+
+### Phase 4 — AI
+
+**Goal:** chat that holds a conversation, cites accurately, and has a measured accuracy figure.
+
+- [ ] Multi-turn: pass prior messages to the provider in `stream_answer`, and change every `stream_chat` function in [providers.py](../backend/apps/rag/providers.py) to accept a message list. Cap history by token count.
+- [ ] Rewrite a follow-up question into a standalone search query before retrieval.
+- [ ] Passage selection: split each retrieved document into passages, rank them against the question, and send the best passages in place of the first 1,500 characters.
+- [ ] Sentence-level citations: have the model mark each claim with its source and passage, and store passage offsets in `ChatMessage.citations`.
+- [ ] Citation verification: after generation, extract every esas and karar number, article reference and source marker from the answer and check each against the retrieved sources. Store the result on the message and flag failures in the UI.
+- [ ] Confidence framing by source type in the system prompt, with the corpus date for case-law answers.
+- [ ] Failure handling: timeouts, rate limits, invalid keys and mid-stream disconnects each produce a specific message; a partial answer is saved marked as incomplete.
+- [ ] Run OpenAI, Google and Mistral against real keys. Fix or hide whichever fail.
+- [ ] Personal-data masking for text that came from UYAP before it is sent to a provider.
+- [ ] Frontend ([ChatView.vue](../frontend/src/views/ChatView.vue)): inline citation markers that open the source at the passage, the verification flag, rename and delete for sessions.
+- [ ] Benchmark harness: a question file with expected sources, a command that runs it and reports retrieval hit rate, citation accuracy and refusal correctness, and a CI job that records the result per release.
+- [ ] Write at least 200 benchmark questions with a practising lawyer.
+- [ ] Tests: a planted false citation is flagged; a ten-turn conversation keeps context; provider failures are handled.
+
+**Finished when:** the benchmark runs in CI and the citation accuracy figure is one we are prepared to publish.
+
+### Phase 5 — UYAP
+
+**Goal:** a published extension that syncs real case data correctly. The first task needs a lawyer with a UYAP account and blocks the rest of the extension work. The backend tasks do not depend on it.
+
+Blocked on a real session:
+
+- [ ] Capture the real request and response for the case-file list, following [uyap.md](uyap.md).
+- [ ] Correct the request body and `mapDosyaRow` in [uyap-api.js](../extension/content/uyap-api.js) from the capture.
+- [ ] Repeat the capture for parties, hearings, procedural history and documents, and add each call.
+- [ ] Obtain the legal opinion on reading UYAP through an extension.
+
+Backend, can start now:
+
+- [ ] Add models for parties and procedural-history events, with sync endpoints ([uyap/views.py](../backend/apps/uyap/views.py)).
+- [ ] Link hearings to tasks: a hearing sync creates or updates a `Deadline` with source `auto`, keyed to the hearing so a changed date updates the existing task.
+- [ ] Create a `Matter` automatically for each new case file, with a merge action.
+- [ ] UDF text extraction for synced documents. This needs a short investigation of the format first.
+- [ ] A notification model and an in-app notification list; create a notification when a sync brings an unseen document.
+- [ ] Sync status per device: last sync time, files synced, last error.
+- [ ] Failure alerting when sync error rates rise.
+
+Extension:
+
+- [ ] A "sync now" button and a visible status in the popup.
+- [ ] Production build: production API address, development hosts removed from [manifest.json](../extension/manifest.json), version bump.
+- [ ] Privacy policy and Chrome Web Store listing. Then Edge and Firefox builds.
+
+Frontend:
+
+- [ ] Sync status under Ayarlar → UYAP Bağlantısı; parties and procedural history on the matter page; the notification list.
+
+**Finished when:** three lawyers with real accounts have synced and confirmed the data matches UYAP, and a hearing date changed in UYAP updates the task after the next sync.
+
+### Phase 6 — Launch features
+
+**Goal:** the features in `product-v2.md` §7.1. Most depend on Phases 3 and 4.
+
+- [ ] **Semantic search in the UI**: no new backend work after Phase 3; adjust the search placeholder and help text to invite plain-language queries.
+- [ ] **Decision summaries**: a task that generates summary, dispute subject and outcome and stores them on `Document`; generated on first view and in bulk for the most-viewed decisions; shown on the decision page marked as AI-generated.
+- [ ] **Similar decisions**: a nearest-neighbour query on the document embedding, an endpoint, and a list on the decision page.
+- [ ] **Document upload**: an upload model with owner scoping and object storage; text extraction for PDF, Word and UDF; summary and chronology; a chat scope for an uploaded document; "find precedents for this document" using its embedding.
+- [ ] **Petition drafting**: a page listing templates; a form built from `merge_fields`, pre-filled from the matter; a draft model; precedent suggestions from retrieval; an editor; the "review before use" notice.
+- [ ] **Export** to Word and PDF, then UDF. Writing UDF needs the same format investigation as Phase 5.
+- [ ] **Library completion**: folder, note and tags on save; rename and delete folders ([LibraryView.vue](../frontend/src/views/LibraryView.vue)).
+- [ ] **Matter completion**: "add to matter" on the decision page; edit and delete matters.
+- [ ] **Deadline reminders**: a daily task that emails reminders at each deadline's stored offsets.
+- [ ] **Mobile layout**: a collapsible navigation in [AppLayout.vue](../frontend/src/layouts/AppLayout.vue), and a pass over every view at phone width. The matter board and the chat session list need the most work.
+- [ ] Tests and a Playwright journey for each feature above.
+
+**Finished when:** each feature is usable end to end on desktop and phone, with tests.
+
+### Phase 7 — Productization
+
+**Goal:** everything a paying public service needs that is not a feature.
+
+- [ ] Account basics: email verification, password reset, password change, account deletion with data removal.
+- [ ] Plans: a subscription model, plan definitions, and a usage counter per user per period.
+- [ ] Quota enforcement on chat, uploads and drafting, with the remaining allowance returned by the API and shown in the UI.
+- [ ] Payment provider integration: checkout, renewal, cancellation, failed payment, invoices. Trial period and discount codes.
+- [ ] Rate limiting on login, registration, search and chat.
+- [ ] Production infrastructure: web, workers, beat, PostgreSQL, Redis, object storage, a staging environment, TLS, a domain.
+- [ ] Deployment pipeline from CI.
+- [ ] Error tracking, uptime monitoring, log retention, and alerts for crawler, sync and provider failures.
+- [ ] Daily database backups and one tested restore.
+- [ ] Public site: landing page, pricing, help, and the calculators usable without login.
+- [ ] Legal texts: terms, privacy policy, KVKK disclosure and consent, cookie notice. A lawyer reviews them.
+- [ ] A "report a wrong citation" action on chat answers, stored for review.
+- [ ] Review of the deadline rules by a civil-procedure specialist, as `product.md` §12 requires.
+
+**Finished when:** a new user can register, verify, subscribe, hit a quota and cancel, entirely in production.
+
+### Phase 8 — Hardening and beta
+
+**Goal:** confidence that it works for people other than us.
+
+- [ ] Full manual pass through `features.md`, updated for v2, with every item marked pass or fail.
+- [ ] Load test of search and chat at the expected launch volume.
+- [ ] Security review: authentication and token handling, API-key encryption ([crypto.py](../backend/apps/rag/crypto.py)), upload handling, rate limits, extension permissions, dependency audit.
+- [ ] Daily live checks against each government site that alert when a response format changes.
+- [ ] Closed beta with 10 to 20 lawyers. Triage and fix what they report.
+- [ ] Update `features.md` and `technical.md` to match what was built.
+
+**Finished when:** the manual pass has no unresolved failures, the beta's blocking issues are closed, and the launch checklist in `product-v2.md` is met.
+
+## 4. What can run in parallel
+
+- **Phase 2's backfill** runs in the background from the moment its crawler tasks work. Do not wait for it.
+- **Phase 5's backend tasks** depend only on Phase 0 and can be built at any time.
+- **Phase 5's extension tasks** start whenever a lawyer with a UYAP account is available. Arrange this immediately; it is the dependency most likely to slip.
+- **Phase 4's benchmark questions** can be written by a lawyer while Phases 2 and 3 are being built.
+- **Phase 7's legal texts, provider choices and infrastructure** have no code dependencies and can start early.
+- **Phases 3, 4 and 6 are sequential**: drafting and summaries need the new chat pipeline, which needs the new retrieval.
+
+## 5. Risks
+
+| Risk | Effect | Response |
+|---|---|---|
+| Yargıtay and Danıştay cannot be enumerated | Coverage stays a keyword sample well short of competitors | Investigate in Phase 2 before committing to a public coverage number. Live fallback covers the gap in the meantime. |
+| A government site rate-limits or blocks the crawler | The backfill stalls | Conservative rate limits, the circuit breaker, crawling spread over weeks, and the legal opinion on crawling. |
+| No lawyer with a UYAP account is available | Phase 5 cannot finish | Launch without the extension if necessary; the rest of the product does not depend on it. |
+| The legal opinion on UYAP is negative | The extension cannot be published | Same fallback. Decide before building the Chrome Web Store listing. |
+| Embedding a million documents is too slow on CPU | The semantic index lags the corpus | Measure on the first 50,000 documents and rent a GPU for the backfill if needed. |
+| The benchmark shows poor citation accuracy | The central product claim does not hold | This is why the benchmark comes before launch features. Fix retrieval and prompting before building on them. |
+| UDF cannot be written reliably | Export to UYAP's format is missing at launch | Ship Word and PDF first; UDF follows. |
+| AI cost per free user is higher than planned | The free tier loses money | Set quotas from measured cost per question in Phase 4. |
+
+## 6. After launch
+
+In the order given in `product-v2.md` §7.2 and §7.3:
+
+1. Published accuracy benchmark page.
+2. Search-term highlighting and the cited-article filter.
+3. e-Tebligat tracking through the extension.
+4. Deep research mode, and arguments for and against.
+5. Calendar sync, MCP server, more calculators, saved searches and alerts.
+6. Then the "later" list: trend analytics, contract review, version history, team features, more sources, notifications by WhatsApp or SMS, Word and Drive integrations, OCR, client and expense records.
+
+## 7. Working agreements
+
+- Every task ships with tests, and CI must pass before merging.
+- Every schema change is a migration that runs on a copy of production data before release.
+- A feature that calls a model has a benchmark or fixture test, so prompt changes can be compared.
+- Anything learned about a government site's API goes into `technical.md` the same day, marked as verified or inferred.
+- `features.md` is updated in the same change that adds or alters a feature.

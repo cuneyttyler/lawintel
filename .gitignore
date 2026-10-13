@@ -1,0 +1,11 @@
+# Runtime logs and PID tracking from the root Makefile's dev/tunnel targets
+*.log
+.tunnel-pids/
+
+# Embedding model weights + pip cache — redirected here (D:) instead of the
+# default C:\Users\...\AppData locations because C: is chronically near-full
+# on this dev machine (see docs/product.md §14.2).
+backend/.cache/
+
+# One-off saved copy of a rendered Django admin page, kept locally for debugging
+admin_index_debug.html

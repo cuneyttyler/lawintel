@@ -1,0 +1,40 @@
+{% extends "admin/change_list.html" %}
+
+{% block content %}
+<div style="margin-bottom: 24px; padding: 16px 20px; border: 1px solid var(--border-color, #ccc); border-radius: 6px; background: var(--body-bg, #fff);">
+  <h2 style="margin-top: 0;">Yeni Crawl Başlat</h2>
+  <p style="color: #666; font-size: 13px; max-width: 70ch;">
+    AYM tam arşivi tarayabilir (anahtar kelime gerekmez — kaynak listesinden "AYM" seçin, alan boş kalsın).
+    Yargıtay, Danıştay ve mevzuat.gov.tr boş sorguyu reddediyor (doğrudan test edildi); bu kaynaklar için
+    anahtar kelime taraması yapılır — boş bırakılırsa varsayılan liste kullanılır.
+  </p>
+  <form method="post" action="{% url 'admin:ingestion_crawljob_start' %}">
+    {% csrf_token %}
+    <div style="margin-bottom: 10px;">
+      <label style="display: block; font-weight: 600; margin-bottom: 4px;">Kaynak</label>
+      <select name="source" required>
+        {% for s in crawl_sources %}
+          <option value="{{ s.key }}">{{ s.name }} ({{ s.key }})</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div style="margin-bottom: 10px;">
+      <label style="display: block; font-weight: 600; margin-bottom: 4px;">
+        Anahtar kelimeler (virgülle ayrılmış — AYM için görmezden gelinir)
+      </label>
+      <textarea name="seed_keywords" rows="3" style="width: 100%; max-width: 700px;"
+        placeholder="{{ default_seed_keywords }}"></textarea>
+    </div>
+    <div style="margin-bottom: 14px;">
+      <label>Anahtar kelime başına maks. sayfa
+        <input type="number" name="max_pages" value="5" min="1" max="300" style="width: 70px;">
+      </label>
+      <label style="margin-left: 20px;">Sayfa boyutu
+        <input type="number" name="page_size" value="20" min="1" max="100" style="width: 70px;">
+      </label>
+    </div>
+    <button type="submit" class="button default">Crawl Başlat</button>
+  </form>
+</div>
+{{ block.super }}
+{% endblock %}
