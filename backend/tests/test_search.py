@@ -410,3 +410,38 @@ def test_chat_grounding_goes_live_only_when_the_index_has_nothing(live):
     assert [payload for kind, payload in events if kind == 'progress'] == ['db', 'live']
     assert [d.title for d in events[-1][1]] == ['Canlı']
     assert SearchMiss.objects.filter(normalized_query='ecrimisil').exists()
+
+
+# --- questions typed in full -------------------------------------------------
+
+def test_a_document_with_most_of_a_questions_terms_beats_one_repeating_a_single_term(auth_client):
+    DocumentFactory(title='Tek kelime', full_text='kira ' * 60)
+    DocumentFactory(title='Çoğu kelime', full_text='Kiracı kira bedelini ödemediğinde kiraya veren ihtar çeker.')
+
+    body = auth_client.get(DOCS, {'q': 'kiracı kira bedelini ödemezse kiraya veren ne yapabilir'}).json()
+
+    assert _titles_of(body) == ['Çoğu kelime', 'Tek kelime']
+    assert body['fallback'] is True     # no document has every term, and the page says so
+
+
+def test_the_rarest_terms_are_the_last_to_be_given_up(auth_client):
+    for i in range(6):   # "dava" is everywhere; "ecrimisil" is in one document
+        DocumentFactory(title=f'Sıradan {i}', full_text=f'Dava açılmıştır, dava {"x" * (i + 1)} reddedilmiştir, dava dava.')
+    DocumentFactory(title='Özgül', full_text='Ecrimisil talebi hakkında karar verilmiştir.')
+
+    body = auth_client.get(DOCS, {'q': 'ecrimisil dava'}).json()
+
+    assert _titles_of(body)[0] == 'Özgül'
+    assert body['fallback'] is True
+
+
+def test_a_term_that_matches_nothing_does_not_sink_the_rest(auth_client):
+    DocumentFactory(title='Hedef', full_text='Kira bedelinin tespiti davası.')
+    DocumentFactory(title='Yalnız kira', full_text='Kira.')
+    body = auth_client.get(DOCS, {'q': 'kira bedeli tespiti zzzyokboyle'}).json()
+    assert _titles_of(body)[0] == 'Hedef'
+    assert body['fallback'] is True     # one typed term is in no document
+
+
+def test_question_scaffolding_words_are_not_search_terms():
+    assert [folded for _, folded in query_terms('Peki kira artışı hakkında ne yapabilirim, nedir?')] == ['kira', 'artisi']

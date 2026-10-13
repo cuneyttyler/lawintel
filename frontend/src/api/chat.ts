@@ -1,5 +1,5 @@
 import client, { baseURL, getAccessToken } from './client'
-import type { ChatSession, ChatSessionDetail, Citation } from './types'
+import type { ChatSession, ChatSessionDetail, Citation, Verification } from './types'
 
 export async function listSessions() {
   const res = await client.get<{ results: ChatSession[] } | ChatSession[]>('/chat/sessions/')
@@ -20,14 +20,25 @@ export async function getSession(id: string) {
   return res.data
 }
 
+export async function renameSession(id: string, title: string) {
+  const res = await client.patch<ChatSession>(`/chat/sessions/${id}/`, { title })
+  return res.data
+}
+
+export async function deleteSession(id: string) {
+  await client.delete(`/chat/sessions/${id}/`)
+}
+
 export type RetrievalStage = 'db' | 'live'
 
 export interface StreamHandlers {
   onRetrieving?: (stage?: RetrievalStage) => void
   onSources?: (citations: Citation[], grounded: boolean) => void
   onToken?: (text: string) => void
-  onDone?: (fullText: string, citations: Citation[], grounded: boolean) => void
+  onDone?: (answer: { fullText: string; citations: Citation[]; grounded: boolean; verification: Verification }) => void
   onError?: (message: string) => void
+  /** The assistant's message was stored; `incomplete` if it stopped early. */
+  onSaved?: (id: string, incomplete: boolean) => void
 }
 
 interface StreamEvent {
@@ -38,6 +49,9 @@ interface StreamEvent {
   text?: string
   full_text?: string
   message?: string
+  verification?: Verification
+  id?: string
+  incomplete?: boolean
 }
 
 function dispatch(event: StreamEvent, handlers: StreamHandlers) {
@@ -52,10 +66,18 @@ function dispatch(event: StreamEvent, handlers: StreamHandlers) {
       if (event.text) handlers.onToken?.(event.text)
       break
     case 'done':
-      handlers.onDone?.(event.full_text ?? '', event.citations ?? [], event.grounded ?? false)
+      handlers.onDone?.({
+        fullText: event.full_text ?? '',
+        citations: event.citations ?? [],
+        grounded: event.grounded ?? false,
+        verification: event.verification ?? {},
+      })
       break
     case 'error':
       handlers.onError?.(event.message ?? 'Bilinmeyen bir hata oluştu.')
+      break
+    case 'saved':
+      if (event.id) handlers.onSaved?.(event.id, event.incomplete ?? false)
       break
   }
 }

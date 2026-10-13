@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 
 import { createSession } from '@/api/chat'
 import { getDocument } from '@/api/documents'
@@ -9,6 +9,7 @@ import type { DocumentDetail } from '@/api/types'
 
 const props = defineProps<{ id: string }>()
 const router = useRouter()
+const route = useRoute()
 
 const doc = ref<DocumentDetail | null>(null)
 const loading = ref(true)
@@ -27,6 +28,20 @@ const backLink = computed(() =>
     : { to: '/arama', label: '← Karar aramasına dön' },
 )
 
+// A chat answer links here with ?p=start-end, the character range of the
+// passage it cited. The text is then shown in three parts so that range
+// can be highlighted and scrolled to.
+const passageMark = ref<HTMLElement | null>(null)
+
+const textParts = computed(() => {
+  const text = doc.value?.full_text ?? ''
+  const match = /^(\d+)-(\d+)$/.exec(String(route.query.p ?? ''))
+  if (!match) return { before: text, cited: '', after: '' }
+  const start = Math.min(Number(match[1]), text.length)
+  const end = Math.min(Math.max(Number(match[2]), start), text.length)
+  return { before: text.slice(0, start), cited: text.slice(start, end), after: text.slice(end) }
+})
+
 async function load() {
   loading.value = true
   doc.value = null
@@ -35,6 +50,8 @@ async function load() {
   } finally {
     loading.value = false
   }
+  await nextTick()
+  passageMark.value?.scrollIntoView({ block: 'center' })
 }
 
 async function askAboutThis() {
@@ -116,7 +133,13 @@ watch(() => props.id, () => {
         class="mb-6 whitespace-pre-line rounded-xl border p-5 text-sm leading-relaxed"
         style="border-color: var(--color-border); background: var(--color-surface)"
       >
-        {{ doc.full_text }}
+        {{ textParts.before }}<mark
+          v-if="textParts.cited"
+          ref="passageMark"
+          class="rounded px-0.5"
+          style="background: #fde68a; color: inherit"
+          data-testid="cited-passage"
+        >{{ textParts.cited }}</mark>{{ textParts.after }}
       </div>
 
       <div v-if="doc.articles.length" class="mb-6">

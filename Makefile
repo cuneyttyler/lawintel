@@ -19,7 +19,7 @@ COMPOSE := $(shell command -v docker >/dev/null 2>&1 && echo "docker compose" ||
 .PHONY: help install install-backend install-frontend venv \
         services stop-services migrate seed superuser \
         dev dev-backend dev-frontend serve worker beat worker-check embed stop status \
-        test test-live e2e e2e-install lint \
+        test test-live e2e e2e-install lint benchmark \
         tunnel stop-tunnel tunnel-cf stop-tunnel-cf
 
 help:
@@ -49,6 +49,7 @@ help:
 	@echo "  make e2e              run the browser tests (starts its own servers and database)"
 	@echo "  make e2e-install      one-time: download the browser the e2e tests use"
 	@echo "  make lint             lint the backend and type-check the frontend"
+	@echo "  make benchmark        run a question benchmark, retrieval only (FILE=..., ARGS=...)"
 	@echo ""
 	@echo "Public tunnel, option A — localtunnel (fixed domain: $(TUNNEL_SUBDOMAIN), no account needed,"
 	@echo "but the free relay has been unstable — drops every few minutes under real use):"
@@ -158,6 +159,13 @@ e2e-install:
 
 e2e:
 	cd frontend && PLAYWRIGHT_BROWSERS_PATH=0 npx playwright test $(ARGS)
+
+# Retrieval only by default: free, no model calls. To include answers and
+# citation checking (this calls the configured model and costs money), run
+# manage.py run_benchmark directly without --retrieval-only.
+FILE ?= benchmarks/seed_sample.json
+benchmark:
+	cd backend && ./venv/Scripts/python.exe manage.py run_benchmark $(FILE) --retrieval-only $(ARGS)
 
 lint:
 	cd backend && ./venv/Scripts/python.exe -m ruff check .

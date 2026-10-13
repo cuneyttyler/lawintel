@@ -211,9 +211,25 @@ Nearly all of the 140 to 210 ms is relevance scoring, which reads the text vecto
 
 The honest summary: nothing here shows the one-second target is met on a million documents, and nothing suggests it cannot be. It has to be measured on the real corpus, on production-class storage.
 
-### Answer generation
+### Answer generation — rewritten 2026-10 (development-plan-v2.md Phase 4)
 
-Unchanged in this phase: `apps/rag/services.py` streams `retrieving` → `sources` → `token`* → `done`. Its retrieval (`retrieve_with_progress`) now follows the same local-first rule. Phase 4 rebuilds the rest.
+Code: `apps/rag/services.py`, `passages.py`, `verification.py`, `masking.py`, `providers.py`, `benchmark.py`.
+
+`stream_answer` yields `retrieving`* → `sources` → `token`* → `done`, or `error` in place of `done`.
+
+1. **What to search for.** A first question is searched as asked. A follow-up is rewritten into a standalone query by one short model call using the last few turns; if that fails or returns something unusable, the previous question is prepended to the new one.
+2. **Retrieval.** `retrieve_with_progress` (above), up to six documents. A chat pinned to a document or a matter skips retrieval and uses that document, or the matter's synced documents and linked decisions.
+3. **Passages.** Each document is split into passages of about 900 characters at paragraph and sentence boundaries, and the passages sharing the most words with the question are chosen: three per document within 2,800 characters, or ten within 10,000 for a pinned document. This happens at request time; nothing is stored per passage.
+4. **The prompt.** Sources are numbered and passages labelled `n.m`. The model is told to answer only from them, to end each claim with a passage label, to state legislation plainly and to qualify case law as a sample current as of the index date, and to write plain text. Earlier turns are sent as conversation history (the most recent 12 messages within 8,000 characters).
+5. **Verification.** After generation every citation marker, case number, law number and article reference in the answer is checked against the passages that were sent. Anything not found is listed with the answer. This catches references to things that are not there; it cannot tell whether a sentence states its source correctly.
+6. **Private text.** Passages from UYAP-synced documents have identity numbers, IBANs, phone numbers and e-mail addresses masked before they are sent to the provider. Names are not masked. The user sees their own text unmasked.
+7. **Failure.** Provider errors are classified (`auth`, `billing`, `rate_limit`, `timeout`, `unavailable`, `bad_request`, `unknown`) and each has its own message; the provider's raw text is never shown to users. Text that arrived before a failure, or before the client disconnected, is stored with `incomplete=True`. An answer that hit the output limit says so.
+
+Providers: Anthropic and Mistral have been called with real keys (Mistral's reply was a subscription error, which is how the `billing` kind came about). OpenAI and Google are implemented against their documented APIs, tested against simulated responses, and have never been called for real.
+
+**Benchmark.** `manage.py run_benchmark <file>` runs a question set and reports retrieval hit rate, mean reciprocal rank, citation validity, how often the expected source was cited, and refusal accuracy. `--retrieval-only` makes no model calls and runs in CI on `backend/benchmarks/seed_sample.json`. The real question set does not exist yet.
+
+**Observed once, on the development database (155 documents):** a question about unpaid rent retrieved the relevant statute article first once the semantic leg was warm; the model declined to state anything its sources did not contain; and on an earlier run verification flagged "6502 sayılı", a law number the model had supplied from its own knowledge. First token took 7 to 18 seconds with `claude-sonnet-5-5`, which is slow and unexplained. Two runs are an anecdote, not a measurement.
 
 ## 8. Frontend (Vue) — ✅ built
 

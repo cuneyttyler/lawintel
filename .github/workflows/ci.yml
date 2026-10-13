@@ -47,6 +47,25 @@ jobs:
         run: python manage.py makemigrations --check --dry-run --settings=config.settings.test
       - name: Test
         run: pytest
+      # Retrieval only, on the sample question set: no model calls, no cost.
+      # Fails the build if known questions stop finding their sources, and
+      # keeps the per-question results with the run.
+      - name: Retrieval benchmark (sample set)
+        env:
+          DJANGO_SETTINGS_MODULE: config.settings.development
+          LIVE_SEARCH_ENABLED: "false"
+          EMBEDDINGS_ENABLED: "false"
+        run: |
+          python manage.py migrate --verbosity 0
+          python manage.py seed_sample_data
+          python manage.py run_benchmark benchmarks/seed_sample.json --retrieval-only \
+            --min-hit-rate 0.9 --output benchmark-results.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: benchmark-results
+          path: backend/benchmark-results.json
+          if-no-files-found: ignore
 
   e2e:
     runs-on: ubuntu-latest

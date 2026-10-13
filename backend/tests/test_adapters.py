@@ -122,7 +122,7 @@ def test_danistay_search_sends_keywords_as_or_terms():
 
     sent = json.loads(route.calls.last.request.content)['data']
     assert sent['andKelimeler'] == []
-    assert sent['orKelimeler'] == ['"vergi"', '"cezasi"', '"iptal"', '"edilir"']  # stopwords dropped
+    assert sent['orKelimeler'] == ['"vergi"', '"cezasi"', '"iptal"']  # stopwords dropped
 
     recorded = json.loads(_fixture('danistay_search.json'))['data']['data']
     assert [r.external_id for r in results] == [row['id'] for row in recorded]

@@ -208,4 +208,4 @@ SEARCH_SEMANTIC_ONLY_MAX_DISTANCE = float(os.environ.get('SEARCH_SEMANTIC_ONLY_M
 # --- AI Assistant (product.md §5) ---
 
 ANTHROPIC_API_KEY = os.environ.get('ANTHROPIC_API_KEY', '')
-ANTHROPIC_MODEL = os.environ.get('ANTHROPIC_MODEL', 'claude-sonnet-5')
+ANTHROPIC_MODEL = os.environ.get('ANTHROPIC_MODEL', 'claude-sonnet-5-5')

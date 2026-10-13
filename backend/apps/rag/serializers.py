@@ -35,7 +35,7 @@ class AIProviderConfigSerializer(serializers.ModelSerializer):
 class ChatMessageSerializer(serializers.ModelSerializer):
     class Meta:
         model = ChatMessage
-        fields = ['id', 'role', 'content', 'citations', 'created_at']
+        fields = ['id', 'role', 'content', 'citations', 'verification', 'incomplete', 'created_at']
         read_only_fields = fields
 
 

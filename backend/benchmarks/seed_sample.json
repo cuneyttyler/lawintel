@@ -1,0 +1,62 @@
+[
+  {
+    "id": "kiraci-temerrut",
+    "question": "Kiracı kira bedelini ödemezse kiraya veren ne yapabilir?",
+    "expected_sources": [{"external_id": "tbk-madde-315"}, {"external_id": "demo-yargitay-1"}]
+  },
+  {
+    "id": "kira-artisi",
+    "question": "Yenilenen kira döneminde kira bedeli en fazla ne kadar artırılabilir?",
+    "expected_sources": [{"external_id": "tbk-madde-344"}, {"external_id": "demo-yargitay-3"}]
+  },
+  {
+    "id": "kira-tespit-davasi",
+    "question": "Beş yıldan uzun süren kira sözleşmesinde kira bedelini kim belirler?",
+    "expected_sources": [{"external_id": "tbk-madde-344"}]
+  },
+  {
+    "id": "isveren-hakli-fesih",
+    "question": "İşveren iş sözleşmesini bildirim süresi beklemeden hangi hallerde feshedebilir?",
+    "expected_sources": [{"external_id": "is-kanunu-madde-25"}, {"external_id": "demo-yargitay-2"}]
+  },
+  {
+    "id": "hak-arama-hurriyeti",
+    "question": "Adil yargılanma hakkı anayasada nasıl düzenlenmiştir?",
+    "expected_sources": [{"external_id": "anayasa-madde-36"}, {"external_id": "demo-aym-1"}]
+  },
+  {
+    "id": "durust-davranma",
+    "question": "Hakkın kötüye kullanılması hukuken korunur mu?",
+    "expected_sources": [{"external_id": "tmk-madde-2"}]
+  },
+  {
+    "id": "idari-islem-iptal",
+    "question": "İdari işlemin iptali davasında yürütmenin durdurulması",
+    "expected_sources": [{"external_id": "demo-danistay-1"}]
+  },
+  {
+    "id": "disiplin-cezasi",
+    "question": "Disiplin cezasının iptali için dava açılabilir mi?",
+    "expected_sources": [{"external_id": "demo-danistay-2"}]
+  },
+  {
+    "id": "mulkiyet-hakki",
+    "question": "Mülkiyet hakkının ihlali nedeniyle bireysel başvuru",
+    "expected_sources": [{"external_id": "demo-aym-2"}]
+  },
+  {
+    "id": "aksansiz-yazim",
+    "question": "kiraci kira bedelini odemezse sozlesme feshedilir mi",
+    "expected_sources": [{"external_id": "tbk-madde-315"}, {"external_id": "demo-yargitay-1"}]
+  },
+  {
+    "id": "konu-disi-yemek",
+    "question": "Çikolatalı kek nasıl yapılır?",
+    "answerable": false
+  },
+  {
+    "id": "konu-disi-spor",
+    "question": "Dün akşamki futbol maçının skoru neydi?",
+    "answerable": false
+  }
+]

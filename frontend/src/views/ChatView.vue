@@ -7,6 +7,7 @@ import type { RetrievalStage } from '@/api/chat'
 import type { ChatMessage, ChatSession, Citation } from '@/api/types'
 import { useAuthStore } from '@/stores/auth'
 import CitationChip from '@/components/CitationChip.vue'
+import MessageBody from '@/components/MessageBody.vue'
 import SearchProgressSteps from '@/components/SearchProgressSteps.vue'
 
 const props = defineProps<{ id?: string }>()
@@ -22,12 +23,16 @@ const loadingSession = ref(false)
 const mode = ref<'plain' | 'professional'>(auth.user?.default_response_mode ?? 'plain')
 const messagesEnd = ref<HTMLElement | null>(null)
 
-// 'idle' | 'retrieving' (RAG lookup in progress, no tokens yet) | 'streaming' (tokens arriving)
+// 'idle' | 'retrieving' (looking for sources, no tokens yet) | 'streaming' (tokens arriving)
 const phase = ref<'idle' | 'retrieving' | 'streaming'>('idle')
-// Scoped chat (pinned to one document/matter) skips retrieval and reports
-// a single 'db' stage — this stays null in that case since there's nothing
-// meaningful to show a 3-step box for.
 const retrievalStage = ref<RetrievalStage | null>(null)
+
+// The citation marker last clicked: which message it was in and what it points at.
+const focused = ref<{ messageId: string; label: string } | null>(null)
+
+// Session being renamed in the sidebar, and its draft title.
+const renamingId = ref<string | null>(null)
+const renameDraft = ref('')
 
 async function loadSessions() {
   sessions.value = await chatApi.listSessions()
@@ -40,6 +45,9 @@ async function loadSession(id: string) {
     messages.value = detail.messages
     scopeDocumentId.value = detail.scope_document
     scopeMatterId.value = detail.scope_matter
+  } catch {
+    // Deleted, or not this user's: fall back to an empty new chat.
+    router.replace({ name: 'chat', params: {} })
   } finally {
     loadingSession.value = false
     scrollToBottom()
@@ -50,15 +58,24 @@ function scrollToBottom() {
   nextTick(() => messagesEnd.value?.scrollIntoView({ behavior: 'smooth' }))
 }
 
-function newChat() {
-  router.push({ name: 'chat', params: {} })
+function clearConversation() {
   messages.value = []
   scopeDocumentId.value = null
   scopeMatterId.value = null
+  focused.value = null
+}
+
+function newChat() {
+  router.push({ name: 'chat', params: {} })
+  clearConversation()
 }
 
 function tempId(prefix: string) {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+function emptyAssistant(citations: Citation[] = []): ChatMessage {
+  return { id: tempId('assistant'), role: 'assistant', content: '', citations, created_at: new Date().toISOString() }
 }
 
 async function send() {
@@ -75,63 +92,94 @@ async function send() {
   }
 
   messages.value.push({
-    id: tempId('user'),
-    role: 'user',
-    content: text,
-    citations: [],
-    created_at: new Date().toISOString(),
+    id: tempId('user'), role: 'user', content: text, citations: [], created_at: new Date().toISOString(),
   })
   phase.value = 'retrieving'
   retrievalStage.value = null
   scrollToBottom()
 
-  let assistantIndex = -1
+  // Index of the assistant message this request is filling in.
+  let at = -1
+  const current = () => messages.value[at]
 
   await chatApi.streamAsk(sessionId, text, mode.value, {
     onRetrieving(stage) {
       phase.value = 'retrieving'
       if (stage) retrievalStage.value = stage
     },
-    onSources(citations: Citation[]) {
+    onSources(citations) {
       phase.value = 'streaming'
       retrievalStage.value = null
-      messages.value.push({
-        id: tempId('assistant'),
-        role: 'assistant',
-        content: '',
-        citations,
-        created_at: new Date().toISOString(),
-      })
-      assistantIndex = messages.value.length - 1
+      messages.value.push(emptyAssistant(citations))
+      at = messages.value.length - 1
       scrollToBottom()
     },
-    onToken(chunk: string) {
-      if (assistantIndex === -1) return
-      messages.value[assistantIndex].content += chunk
+    onToken(chunk) {
+      if (at === -1) return
+      current().content += chunk
       scrollToBottom()
     },
-    onDone(fullText: string, citations: Citation[]) {
-      if (assistantIndex !== -1) {
-        messages.value[assistantIndex].content = fullText
-        messages.value[assistantIndex].citations = citations
+    onDone({ fullText, citations, verification }) {
+      if (at !== -1) {
+        current().content = fullText
+        current().citations = citations
+        current().verification = verification
       }
       phase.value = 'idle'
-      const idx = sessions.value.findIndex((s) => s.id === sessionId)
-      if (idx !== -1 && !sessions.value[idx].title) sessions.value[idx].title = text.slice(0, 60)
+      const session = sessions.value.find((s) => s.id === sessionId)
+      if (session && !session.title) session.title = text.slice(0, 60)
       scrollToBottom()
     },
-    onError(message: string) {
-      if (assistantIndex === -1) {
-        messages.value.push({ id: tempId('assistant'), role: 'assistant', content: '', citations: [], created_at: new Date().toISOString() })
-        assistantIndex = messages.value.length - 1
+    onError(message) {
+      // Keep whatever text had arrived; the failure is shown beneath it.
+      if (at === -1) {
+        messages.value.push(emptyAssistant())
+        at = messages.value.length - 1
       }
-      messages.value[assistantIndex].content = `⚠️ ${message}`
+      current().incomplete = true
+      current().error = message
       phase.value = 'idle'
       scrollToBottom()
+    },
+    onSaved(id, incomplete) {
+      if (at === -1) return
+      current().id = id
+      current().incomplete = incomplete
     },
   })
 
   phase.value = 'idle'
+}
+
+function onCite(message: ChatMessage, label: string) {
+  focused.value = { messageId: message.id, label }
+}
+
+/** What to tell a source chip: the clicked label if the click was in this message and points into this source. */
+function focusFor(message: ChatMessage, citation: Citation): string | null {
+  const f = focused.value
+  if (!f || f.messageId !== message.id) return null
+  return Number(f.label.split('.')[0]) === citation.index ? f.label : null
+}
+
+function startRename(session: ChatSession) {
+  renamingId.value = session.id
+  renameDraft.value = session.title
+}
+
+async function commitRename(session: ChatSession) {
+  const title = renameDraft.value.trim()
+  renamingId.value = null
+  if (!title || title === session.title) return
+  const updated = await chatApi.renameSession(session.id, title)
+  session.title = updated.title
+}
+
+async function removeSession(session: ChatSession) {
+  if (!window.confirm(`"${session.title || 'Yeni sohbet'}" sohbeti silinsin mi? Bu işlem geri alınamaz.`)) return
+  await chatApi.deleteSession(session.id)
+  sessions.value = sessions.value.filter((s) => s.id !== session.id)
+  if (session.id === props.id) newChat()
 }
 
 const emptyState = computed(() => !loadingSession.value && messages.value.length === 0)
@@ -144,11 +192,14 @@ onMounted(() => {
 watch(
   () => props.id,
   (id) => {
-    if (id) loadSession(id)
-    else {
-      messages.value = []
-      scopeDocumentId.value = null
-      scopeMatterId.value = null
+    focused.value = null
+    if (id) {
+      // `send` creates the session and navigates to it mid-request; the
+      // conversation on screen is already the right one, so don't reload
+      // it out from under the streaming answer.
+      if (phase.value === 'idle') loadSession(id)
+    } else {
+      clearConversation()
     }
   },
 )
@@ -168,19 +219,47 @@ watch(
       >
         + Yeni sohbet
       </button>
-      <router-link
+      <div
         v-for="s in sessions"
         :key="s.id"
-        :to="{ name: 'chat', params: { id: s.id } }"
-        class="mb-1 truncate rounded-lg px-3 py-2 text-sm"
-        :style="
-          s.id === props.id
-            ? 'background: var(--color-bg); font-weight: 500;'
-            : 'color: var(--color-text-muted)'
-        "
+        class="group mb-1 flex items-center gap-1 rounded-lg text-sm"
+        :style="s.id === props.id ? 'background: var(--color-bg); font-weight: 500;' : 'color: var(--color-text-muted)'"
       >
-        {{ s.title || 'Yeni sohbet' }}
-      </router-link>
+        <input
+          v-if="renamingId === s.id"
+          v-model="renameDraft"
+          class="min-w-0 flex-1 rounded border px-2 py-1.5 text-sm"
+          style="border-color: var(--color-border); background: var(--color-surface); color: var(--color-text)"
+          aria-label="Sohbet adı"
+          @keyup.enter="commitRename(s)"
+          @keyup.esc="renamingId = null"
+          @blur="commitRename(s)"
+        />
+        <template v-else>
+          <router-link :to="{ name: 'chat', params: { id: s.id } }" class="min-w-0 flex-1 truncate px-3 py-2">
+            {{ s.title || 'Yeni sohbet' }}
+          </router-link>
+          <button
+            type="button"
+            class="shrink-0 px-1 text-xs opacity-0 focus:opacity-100 group-hover:opacity-100"
+            :aria-label="`${s.title || 'Yeni sohbet'} sohbetini yeniden adlandır`"
+            title="Yeniden adlandır"
+            @click="startRename(s)"
+          >
+            ✎
+          </button>
+          <button
+            type="button"
+            class="shrink-0 pr-2 text-xs opacity-0 focus:opacity-100 group-hover:opacity-100"
+            style="color: var(--color-danger)"
+            :aria-label="`${s.title || 'Yeni sohbet'} sohbetini sil`"
+            title="Sil"
+            @click="removeSession(s)"
+          >
+            ✕
+          </button>
+        </template>
+      </div>
     </aside>
 
     <!-- Conversation -->
@@ -199,6 +278,7 @@ watch(
           v-model="mode"
           class="rounded-lg border px-2 py-1 text-xs"
           style="border-color: var(--color-border); background: var(--color-surface)"
+          aria-label="Yanıt modu"
         >
           <option value="plain">Sade dil</option>
           <option value="professional">Hukukçu modu</option>
@@ -209,8 +289,9 @@ watch(
         <div v-if="emptyState" class="mx-auto max-w-lg py-16 text-center" style="color: var(--color-text-muted)">
           <p class="mb-2 text-lg">👋 Merhaba, {{ auth.user?.first_name || auth.user?.username }}</p>
           <p class="text-sm">
-            Yargıtay, Danıştay, Anayasa Mahkemesi kararları ve mevzuat hakkında doğal dilde soru sorun.
-            Her cevap, dayandığı kaynaklarla birlikte gelir.
+            Yargıtay, Danıştay, bölge adliye mahkemeleri ve Anayasa Mahkemesi kararları ile mevzuat hakkında doğal
+            dilde soru sorun. Her cevap, dayandığı kaynaklarla birlikte gelir; önceki sorularınızın devamını da
+            sorabilirsiniz.
           </p>
         </div>
 
@@ -222,31 +303,72 @@ watch(
           >
             {{ msg.content }}
           </div>
-          <div v-else class="max-w-2xl">
+          <div v-else class="max-w-2xl" data-testid="assistant-message">
             <div
-              class="rounded-2xl rounded-bl-sm border px-4 py-3 text-sm leading-relaxed whitespace-pre-line"
+              v-if="msg.content || (phase === 'streaming' && msg === messages[messages.length - 1])"
+              class="rounded-2xl rounded-bl-sm border px-4 py-3 text-sm leading-relaxed"
               style="border-color: var(--color-border); background: var(--color-surface)"
             >
-              {{ msg.content }}<span v-if="phase === 'streaming' && msg === messages[messages.length - 1]" class="cursor-blink">▍</span>
+              <MessageBody :content="msg.content" :citations="msg.citations ?? []" @cite="onCite(msg, $event)" />
+              <span v-if="phase === 'streaming' && msg === messages[messages.length - 1]" class="cursor-blink">▍</span>
             </div>
+
+            <!-- The answer stopped early. Say so, and say why if we know. -->
+            <div
+              v-if="msg.incomplete || msg.error"
+              class="mt-2 rounded-lg border px-3 py-2 text-xs"
+              style="border-color: var(--color-danger); color: var(--color-danger)"
+              role="alert"
+            >
+              <strong v-if="msg.content">Bu yanıt yarıda kesildi.</strong>
+              {{ msg.error ?? '' }}
+              <span v-if="msg.content">Eksik olabilir; soruyu yeniden sorabilirsiniz.</span>
+            </div>
+
+            <!-- References the answer makes that are not in its sources. -->
+            <div
+              v-if="msg.verification?.status === 'issues'"
+              class="mt-2 rounded-lg border px-3 py-2 text-xs"
+              style="border-color: #a15c00; background: var(--color-bg)"
+              role="alert"
+              data-testid="verification-issues"
+            >
+              <p class="mb-1 font-semibold" style="color: #a15c00">
+                ⚠️ Bu yanıttaki bazı atıflar kaynaklarla doğrulanamadı — kullanmadan önce kontrol edin:
+              </p>
+              <ul class="list-disc pl-4">
+                <li v-for="(issue, i) in msg.verification.issues" :key="i">
+                  <strong v-if="issue.text">{{ issue.text }}:</strong> {{ issue.detail }}
+                </li>
+              </ul>
+            </div>
+            <p
+              v-else-if="msg.verification?.status === 'ok'"
+              class="mt-2 text-xs"
+              style="color: var(--color-text-muted)"
+              data-testid="verification-ok"
+            >
+              ✓ Yanıttaki atıf, karar ve madde numaraları verilen kaynaklarda bulundu. Bu, yanıtın kaynağı doğru
+              yorumladığı anlamına gelmez; kaynağı okuyun.
+            </p>
+
             <div v-if="msg.citations?.length" class="mt-2 space-y-1.5">
               <p class="text-xs font-medium" style="color: var(--color-text-muted)">Kaynaklar:</p>
-              <CitationChip v-for="c in msg.citations" :key="c.index" :citation="c" />
+              <CitationChip v-for="c in msg.citations" :key="c.index" :citation="c" :focus="focusFor(msg, c)" />
             </div>
           </div>
         </div>
 
-        <!-- Retrieval-loading state: shown after the user's question, before
-             any tokens (or even the source list) have arrived. Scoped chat
-             (pinned document/matter) reports a single 'db' stage with
-             nothing to progress through, so it keeps the simple dots;
-             general chat shows the real 3-step pipeline (product.md §14). -->
+        <!-- Looking for sources: after the question, before any tokens. The
+             step box appears only when the live sites are being searched;
+             a local lookup is over too quickly to need one. -->
         <div v-if="phase === 'retrieving'" class="max-w-2xl">
-          <SearchProgressSteps v-if="retrievalStage" :active-stage="retrievalStage" />
+          <SearchProgressSteps v-if="retrievalStage === 'live'" :active-stage="retrievalStage" />
           <div
             v-else
             class="flex items-center gap-2 rounded-2xl rounded-bl-sm border px-4 py-3 text-sm"
             style="border-color: var(--color-border); background: var(--color-surface); color: var(--color-text-muted)"
+            role="status"
           >
             <span class="loading-dots"><span></span><span></span><span></span></span>
             İlgili karar ve mevzuatlar aranıyor…
@@ -262,6 +384,7 @@ watch(
             v-model="question"
             type="text"
             placeholder="Sorunuzu yazın… (örn. Kiracı kira bedelini ödemezse ne olur?)"
+            aria-label="Sorunuz"
             :disabled="phase !== 'idle'"
             class="flex-1 rounded-lg border px-4 py-2.5 text-sm outline-none focus:ring-2"
             style="border-color: var(--color-border); background: var(--color-surface)"

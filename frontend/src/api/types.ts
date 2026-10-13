@@ -78,14 +78,41 @@ export interface Paginated<T> {
   deep_search?: boolean
 }
 
+/** One part of a source that was sent to the model, labelled as the answer cites it. */
+export interface CitationPassage {
+  /** "2.1": source 2, passage 1. */
+  label: string
+  /** Character offsets into the document's full text. */
+  start: number
+  end: number
+  text: string
+}
+
 export interface Citation {
   index: number
   document_id: string
   title: string
   source: string
+  /** 'decision' | 'legislation' | 'case_document' (a synced UYAP document, which has no page of its own). */
+  doc_type?: string
   url: string
   ref: string
   snippet: string
+  /** Absent on answers stored before passage-level citations existed. */
+  passages?: CitationPassage[]
+}
+
+export interface VerificationIssue {
+  type: 'unknown_marker' | 'unverified_case_number' | 'unverified_law_number' | 'unverified_article' | 'no_citations'
+  text: string
+  detail: string
+}
+
+/** The result of checking an answer's references against its sources. Empty for answers that make no claims. */
+export interface Verification {
+  status?: 'ok' | 'issues'
+  issues?: VerificationIssue[]
+  cited?: string[]
 }
 
 export interface ChatMessage {
@@ -93,6 +120,11 @@ export interface ChatMessage {
   role: 'user' | 'assistant'
   content: string
   citations: Citation[]
+  verification?: Verification
+  /** The answer stopped early and only the part that had arrived was kept. */
+  incomplete?: boolean
+  /** Client-side only: why this answer failed, for the request that just ran. */
+  error?: string
   created_at: string
 }
 

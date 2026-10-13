@@ -199,19 +199,30 @@ The honest summary: nothing here shows the one-second target is met on a million
 
 **Goal:** chat that holds a conversation, cites accurately, and has a measured accuracy figure.
 
-- [ ] Multi-turn: pass prior messages to the provider in `stream_answer`, and change every `stream_chat` function in [providers.py](../backend/apps/rag/providers.py) to accept a message list. Cap history by token count.
-- [ ] Rewrite a follow-up question into a standalone search query before retrieval.
-- [ ] Passage selection: split each retrieved document into passages, rank them against the question, and send the best passages in place of the first 1,500 characters.
-- [ ] Sentence-level citations: have the model mark each claim with its source and passage, and store passage offsets in `ChatMessage.citations`.
-- [ ] Citation verification: after generation, extract every esas and karar number, article reference and source marker from the answer and check each against the retrieved sources. Store the result on the message and flag failures in the UI.
-- [ ] Confidence framing by source type in the system prompt, with the corpus date for case-law answers.
-- [ ] Failure handling: timeouts, rate limits, invalid keys and mid-stream disconnects each produce a specific message; a partial answer is saved marked as incomplete.
-- [ ] Run OpenAI, Google and Mistral against real keys. Fix or hide whichever fail.
-- [ ] Personal-data masking for text that came from UYAP before it is sent to a provider.
-- [ ] Frontend ([ChatView.vue](../frontend/src/views/ChatView.vue)): inline citation markers that open the source at the passage, the verification flag, rename and delete for sessions.
-- [ ] Benchmark harness: a question file with expected sources, a command that runs it and reports retrieval hit rate, citation accuracy and refusal correctness, and a CI job that records the result per release.
-- [ ] Write at least 200 benchmark questions with a practising lawyer.
-- [ ] Tests: a planted false citation is flagged; a ten-turn conversation keeps context; provider failures are handled.
+**Status:** everything that can be built without a lawyer is built and tested (514 backend tests, 22 browser tests, and two real questions through a real provider). **The accuracy figure does not exist yet**: it needs the question set, which needs a lawyer.
+
+- [x] Multi-turn: the session's earlier messages go to the provider as history, capped by size; every provider adapter takes a message list.
+- [x] A follow-up question is rewritten into a standalone search query, with a fallback when the rewrite fails.
+- [x] Passage selection: documents are split at request time and the passages most relevant to the question are sent, in place of the first 1,500 characters ([passages.py](../backend/apps/rag/passages.py)).
+- [x] Passage-level citations: the model cites `n.m` labels; passages carry offsets, and the document page opens at the cited passage.
+- [x] Citation verification on every answer, stored with the message and shown in the UI ([verification.py](../backend/apps/rag/verification.py)).
+- [x] Confidence framing by source type in the system prompt, with the index date for case law.
+- [x] Failure handling: classified provider errors with specific messages; partial answers saved as incomplete, including on client disconnect; truncation reported.
+- [x] Identifier masking for UYAP-derived text before it is sent to a provider ([masking.py](../backend/apps/rag/masking.py)). Names are not masked.
+- [x] Frontend: clickable citation markers, passages in each source, the check result, the interrupted-answer notice, rename and delete for sessions.
+- [x] Benchmark harness: file format, `run_benchmark` command, a sample set over the seed data, a retrieval-only CI step ([benchmark.py](../backend/apps/rag/benchmark.py)).
+- [ ] Write at least 200 benchmark questions with a practising lawyer, against the real corpus. Blocked on a lawyer and on the Phase 2 backfill.
+- [ ] Run OpenAI and Google against real keys, then fix or hide whichever fail. No keys were available. Mistral was reached and returned a subscription error; Anthropic works.
+- [ ] Re-tune the semantic distance cutoffs and the passage budgets against the benchmark.
+- [ ] Investigate first-token latency: 7 to 18 seconds on the two real questions asked.
+
+Found along the way:
+
+- **The provider configured in the development database (Mistral) rejects every request** with "check your subscription" (HTTP 402). AI Sohbet has not been able to answer in that setup, and the old code reported it as a generic error. There is now a specific message for it. The Anthropic key in `backend/.env` works; removing the Mistral configuration in Admin Paneli → LLM Ayarları, or fixing the subscription, restores answers.
+- **Verification found a real case on the first real run**: the model added "6502 sayılı", a correct law number that was not in its sources. That is exactly the behaviour the check exists to surface.
+- **Ranking of full-sentence questions was poor** in the Phase 3 code: with no document containing every word, a document repeating one common word could outrank one containing most of the terms. Query terms are now relaxed one at a time, most common first, and terms that match nothing are set aside ([retrieval.py](../backend/apps/search/retrieval.py), `build_query_tiers`).
+- **Verification mistook half a case number for a law number** ("2019/4455 sayılı karar"). Fixed, with a test.
+- **Sending the default model name**: the fallback `ANTHROPIC_MODEL` default is now `claude-sonnet-5-5`. `backend/.env` still sets `claude-sonnet-5`, which also exists.
 
 **Finished when:** the benchmark runs in CI and the citation accuracy figure is one we are prepared to publish.
 

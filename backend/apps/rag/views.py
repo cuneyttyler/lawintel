@@ -31,9 +31,17 @@ class ChatSessionViewSet(viewsets.ModelViewSet):
 
 
 class ChatAskStreamView(APIView):
-    """SSE stream for one question: retrieving -> sources -> token* -> done
-    (product.md §5.1 'show the retrieval, not just the answer', now visible
-    to the user as it happens rather than only after the full answer lands).
+    """SSE stream for one question in a session:
+
+        user_message -> retrieving* -> sources -> token* -> done -> saved
+                                                         -> error -> saved?
+
+    The session's earlier messages go to the model as conversation
+    history. The assistant's message is stored when the stream ends,
+    however it ends: a complete answer with its verification result, or —
+    if the provider failed or the client went away mid-answer — whatever
+    text had arrived, marked incomplete. A question with no answer text at
+    all stores nothing for the assistant.
     """
 
     permission_classes = [permissions.IsAuthenticated]
@@ -45,6 +53,10 @@ class ChatAskStreamView(APIView):
             return Response({'detail': 'question alanı zorunludur.'}, status=400)
         mode = request.data.get('mode') or request.user.default_response_mode
 
+        history = [
+            {'role': m.role, 'content': m.content}
+            for m in session.messages.order_by('created_at').only('role', 'content')
+        ]
         user_msg = ChatMessage.objects.create(session=session, role=ChatMessage.Role.USER, content=question)
         if not session.title:
             session.title = question[:60]
@@ -54,28 +66,41 @@ class ChatAskStreamView(APIView):
 
         def event_stream():
             yield {'type': 'user_message', 'id': str(user_msg.id)}
-            full_text, citations = '', []
+            state = {'text': '', 'citations': [], 'verification': {}, 'complete': False}
             assistant_msg = None
             try:
                 for event in stream_answer(
-                    question, mode=mode, country=country,
+                    question, mode=mode, country=country, history=history,
                     scope_document=session.scope_document, scope_matter=session.scope_matter,
                 ):
-                    if event['type'] == 'done':
-                        full_text, citations = event['full_text'], event['citations']
+                    kind = event['type']
+                    if kind == 'sources':
+                        state['citations'] = event['citations']
+                    elif kind == 'token':
+                        state['text'] += event['text']
+                    elif kind == 'done':
+                        state.update(text=event['full_text'], citations=event['citations'],
+                                     verification=event.get('verification') or {}, complete=True)
+                    elif kind == 'error':
+                        state['text'] = event.get('partial', '')
+                        # `partial` and `citations` are for this function,
+                        # not the client, which has already received both.
+                        event = {k: v for k, v in event.items() if k not in ('partial', 'citations')}
                     yield event
             finally:
-                if full_text:
+                # Runs on normal completion, on a provider error, and when
+                # the client disconnects mid-stream (the generator is closed).
+                if state['text'].strip():
                     assistant_msg = ChatMessage.objects.create(
-                        session=session, role=ChatMessage.Role.ASSISTANT,
-                        content=full_text, citations=citations,
+                        session=session, role=ChatMessage.Role.ASSISTANT, content=state['text'],
+                        citations=state['citations'], verification=state['verification'],
+                        incomplete=not state['complete'],
                     )
                     session.save(update_fields=['updated_at'])
             # Outside the `finally`: a generator that yields while being
-            # closed (client disconnected) raises RuntimeError. The answer
-            # is saved either way; only a still-connected client is told.
+            # closed raises RuntimeError. Only a still-connected client is told.
             if assistant_msg is not None:
-                yield {'type': 'saved', 'id': str(assistant_msg.id)}
+                yield {'type': 'saved', 'id': str(assistant_msg.id), 'incomplete': assistant_msg.incomplete}
 
         return sse_response(request, event_stream())
 

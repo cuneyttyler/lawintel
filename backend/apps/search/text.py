@@ -62,6 +62,10 @@ _STOPWORDS = {
     've', 'veya', 'ile', 'bir', 'bu', 'su', 'de', 'da', 'ki', 'mi', 'mu',
     'ne', 'olur', 'olursa', 'icin', 'gibi', 'gore', 'olan', 'olarak', 'kadar', 'ise',
     'ya', 'yani', 'nasil', 'neden', 'nicin', 'hangi', 'var', 'yok',
+    # What a question is built from rather than what it is about.
+    'nedir', 'midir', 'mudur', 'nelerdir', 'peki', 'acaba', 'lutfen', 'hakkinda', 'ilgili',
+    'yapabilir', 'yapabilirim', 'yapmali', 'yapmaliyim', 'olabilir', 'olmali', 'gerekir', 'gerekiyor',
+    'edilir', 'edebilir', 'bunun', 'bunu', 'sunu', 'onun', 'bana', 'ben', 'biz', 'siz',
 }
 # No English stopwords: folded, "is" is the Turkish word "iş" (work), which
 # is about as far from noise as a legal query term gets.

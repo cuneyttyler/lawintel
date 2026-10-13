@@ -91,49 +91,93 @@ def build_text_queries(q: str) -> tuple[SearchQuery, SearchQuery] | None:
     return reduce(and_, parts), reduce(or_, parts)
 
 
+# Counting a term's matches stops here: all that matters is which terms are
+# rarer than which, and whether a term matches anything at all.
+_FREQUENCY_CAP = 1000
+
+
+def build_query_tiers(qs, q: str) -> tuple[list[SearchQuery], bool]:
+    """The query at decreasing strictness, and whether the strictest tier
+    still contains every term the user typed.
+
+    A question typed in full ("kiracı kira bedelini ödemezse kiraya veren
+    ne yapabilir") almost never has every word in one document. Falling
+    straight back to "any word" would let a document that merely repeats
+    "kira" outrank one containing five of the six terms. So:
+
+    - terms that match nothing at all in `qs` are set aside — they cannot
+      help choose between documents, and requiring them would empty every
+      strict tier;
+    - the rest are ordered rarest first, the rarest being the most
+      specific to what the user is after;
+    - tier 0 requires all of them, and each later tier drops the most
+      common remaining one, down to the rarest alone; the last tier is
+      "any of them".
+    """
+    terms = query_terms(q)
+    if not terms:
+        return [], False
+    parts = [_term_query(raw, folded) for raw, folded in terms]
+    counted = [
+        (qs.filter(search_vector=part).values('id')[:_FREQUENCY_CAP + 1].count(), index, part)
+        for index, part in enumerate(parts)
+    ]
+    present = [part for count, _, part in sorted(counted, key=lambda c: (c[0], c[1])) if count > 0]
+    if not present:
+        return [], False
+    tiers = [reduce(and_, present[:count]) for count in range(len(present), 0, -1)]
+    if len(present) > 1:
+        tiers.append(reduce(or_, present))
+    return tiers, len(present) == len(parts)
+
+
 def _newest(qs):
     return qs.order_by(F('decision_date').desc(nulls_last=True))
 
 
-def _match_pool(qs, all_terms: SearchQuery, any_term: SearchQuery, size: int) -> tuple[list, set]:
-    """Ids of up to `size` matching documents, most recent first — those
-    containing every term, topped up with those containing any — and the
-    set of ids that contain every term.
+def _match_pool(qs, tiers: list[SearchQuery], size: int) -> dict:
+    """Up to `size` matching document ids, each mapped to the strictest
+    tier it satisfied (0 = every term). Within a tier the most recent
+    documents are taken.
 
-    Written as plain "filter by text query, order by date, limit" so the
-    planner can choose: for a rare term, the text index then a small sort;
-    for a very common one, a walk down the date index that stops as soon
-    as it has enough. Neither reads a text vector it does not have to."""
-    with_all = list(_newest(qs.filter(search_vector=all_terms)).values_list('id', flat=True)[:size])
-    pool = list(with_all)
-    if len(pool) < size and str(all_terms) != str(any_term):
-        pool += list(
-            _newest(qs.filter(search_vector=any_term).exclude(id__in=with_all))
-            .values_list('id', flat=True)[:size - len(pool)]
-        )
-    return pool, set(with_all)
+    Each tier is a plain "filter by text query, order by date, limit", so
+    the planner can choose: for rare terms, the text index then a small
+    sort; for a very common one, a walk down the date index that stops as
+    soon as it has enough. Neither reads a text vector it does not need.
+    Later tiers run only while the pool is not full."""
+    pool: dict = {}
+    for tier, query in enumerate(tiers):
+        remaining = size - len(pool)
+        if remaining <= 0:
+            break
+        matches = _newest(qs.filter(search_vector=query))
+        if pool:
+            matches = matches.exclude(id__in=list(pool))
+        for doc_id in matches.values_list('id', flat=True)[:remaining]:
+            pool[doc_id] = tier
+    return pool
 
 
 def lexical_search(qs, q: str, *, limit: int | None = None) -> tuple[list[Document], bool]:
-    """Best full-text matches within `qs`, most relevant first. Documents
-    containing every term come before those containing only some. Returns
-    (documents, whether any document contained every term)."""
-    queries = build_text_queries(q)
-    if queries is None:
+    """Best full-text matches within `qs`, most relevant first: documents
+    satisfying a stricter tier of the query (see build_query_tiers) before
+    those satisfying a looser one, and by relevance score within a tier.
+    Returns (documents, whether any document contained every term)."""
+    tiers, complete = build_query_tiers(qs, q)
+    if not tiers:
         return [], False
-    all_terms, any_term = queries
     limit = limit or RESULT_WINDOW
 
-    pool, with_all = _match_pool(qs, all_terms, any_term, RANK_POOL)
+    pool = _match_pool(qs, tiers, RANK_POOL)
     if not pool:
         return [], False
     scored = list(
-        Document.objects.filter(id__in=pool)
+        Document.objects.filter(id__in=list(pool))
         .select_related('source', 'source__country').defer(*HEAVY_FIELDS)
-        .annotate(rank=SearchRank(F('search_vector'), any_term, cover_density=True, normalization=Value(1)))
+        .annotate(rank=SearchRank(F('search_vector'), tiers[-1], cover_density=True, normalization=Value(1)))
     )
-    scored.sort(key=lambda d: (d.id in with_all, d.rank, d.decision_date or date.min), reverse=True)
-    return scored[:limit], bool(with_all)
+    scored.sort(key=lambda d: (-pool[d.id], d.rank, d.decision_date or date.min), reverse=True)
+    return scored[:limit], complete and 0 in pool.values()
 
 
 def attach_text(documents) -> None:

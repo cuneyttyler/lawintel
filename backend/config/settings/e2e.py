@@ -9,6 +9,9 @@ DATABASES['default']['NAME'] = 'lawintel_e2e'  # noqa: F405
 LIVE_SEARCH_ENABLED = False
 EMBEDDINGS_ENABLED = False
 ANTHROPIC_API_KEY = ''
+# The chat screen is exercised against a deterministic stand-in "model"
+# (apps.rag.providers._fake_stream_chat), never a real provider.
+AI_FAKE_PROVIDER = True
 
 CORS_ALLOWED_ORIGINS = ['http://localhost:5191', 'http://127.0.0.1:5191']
 # Queued tasks go nowhere: starting a crawl from the browser tests must

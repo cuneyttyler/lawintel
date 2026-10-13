@@ -70,22 +70,30 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 - Metadata header, full text, "Maddeler" list (legislation articles), and "Atıf Yapılan Kaynaklar" with links to cited documents.
 - **"Kütüphaneye ekle"**: changes to "✓ Kaydedildi". Saving a document that is already in the library succeeds and returns the existing item. A failed save shows "Kaydedilemedi — tekrar dene".
 - **"Bu belge hakkında soru sor"**: creates a chat scoped to that document and navigates to it.
+- **Cited passage**: opened from a chat source (`?p=start-end`), the page scrolls to that passage and highlights it.
 - **Back link**: "← Karar aramasına dön" on a decision, "← Mevzuat aramasına dön" on legislation.
 
 ## 6. AI Sohbet (`/sohbet`, `/sohbet/:id`)
 
 - **New chat**: a session is created on the first message and titled from the first 60 characters of the question.
-- **Session history sidebar**: lists sessions, switches between them, and reloads saved messages and citations.
-- **Streaming answer**: a retrieval progress box, then the sources, then tokens with a blinking cursor. Input is disabled while streaming. Sources come from the app's own index; the government sites are searched only when the index has nothing for the question.
+- **Session history sidebar**: lists sessions, switches between them, and reloads saved messages with their sources and checks.
+- **Rename and delete** a session from the sidebar (✎ and ✕ on hover or keyboard focus). Delete asks for confirmation.
+- **Conversation**: a follow-up question is answered in the context of the earlier turns, and is searched for with the topic of the conversation, not just its own words.
+- **Streaming answer**: a "looking for sources" indicator, then the sources, then the answer as it is written. Input is disabled while an answer is in progress. Sources come from the app's own index; the government sites are searched, with a progress box, only when the index has nothing for the question.
 - **Response mode** selector per question: Sade dil / Hukukçu modu, defaulting to the user setting.
-- **Citation chips**: expand to show source, reference and snippet, with a "Kaynağın tamamını görüntüle" link.
-- **Document-scoped chat**: answers only from that document, with a banner.
-- **Matter-scoped chat**: answers from the matter's synced UYAP documents plus linked decisions, with a banner.
+- **Citation markers**: each claim ends with a marker such as `2.1` (source 2, passage 1). Clicking one opens that source and highlights the passage. A marker pointing at something the answer was not given is shown struck through in red.
+- **Sources**: each source expands to show the passages that were given to the model, each with "Belgede göster", which opens the document scrolled to that passage and highlighted, plus "Kaynağın tamamını görüntüle". Sources from a synced UYAP document have no page to open.
+- **Citation check** under every grounded answer:
+  - a note that the markers, case numbers, law numbers and article numbers in the answer were found in the sources, with a reminder that this does not mean the source was interpreted correctly; or
+  - a warning listing each reference that was not found in the sources.
+- **Document-scoped chat**: answers only from that document, with a banner; much more of the document is given to the model.
+- **Matter-scoped chat**: answers from the matter's synced UYAP documents plus linked decisions, with a banner. Identity numbers, IBANs, phone numbers and e-mail addresses in those documents are masked before the text is sent to the AI provider; names are not.
 - **No sources found**: a fixed "could not find a relevant source" reply.
 - **No AI provider configured**: a reply saying so, while still listing the retrieved sources.
-- **Provider error**: shown as a "⚠️" message.
+- **Provider failure**: a message specific to the cause (key rejected, subscription or payment problem, usage limit, timeout, provider outage, request rejected).
+- **Interrupted answer**: if the provider fails part-way, or the tab is closed, the text that had arrived is kept and marked "Bu yanıt yarıda kesildi", including after a reload.
+- **Length limit**: an answer cut off by the output limit ends with a note saying so.
 - **Empty state** greeting with the user's name, and a legal disclaimer under the input.
-- **Single-turn questions**: each question is sent to the model on its own, without earlier turns as context.
 
 ## 7. Dosyalarım (`/dosyalarim`, `/dosyalarim/:id`)
 
@@ -196,6 +204,7 @@ Source: [extension/](../extension/)
 - **Missed searches**: `GET /ingestion/crawl-jobs/missed_searches/` (staff only) lists queries the index had nothing for.
 - **Coverage**: `GET /ingestion/coverage/` (staff only), the data behind the coverage table.
 - **Crawl control**: `POST /ingestion/crawl-jobs/<id>/pause/`, `/resume/`, `/cancel/` (staff only; 409 when the job is not in a state the action applies to).
+- **Benchmark**: `manage.py run_benchmark <file> [--retrieval-only] [--output …] [--min-hit-rate …] [--min-citation-validity …]`; `make benchmark` runs the sample set, retrieval only.
 - **Management commands**: `seed_sample_data`, `seed_practice_data`, `seed_demo_uyap_data --email`, `backfill_normalized_text`.
 
 ## Known gaps

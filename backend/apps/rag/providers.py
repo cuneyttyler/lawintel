@@ -1,28 +1,19 @@
-"""Multi-provider LLM abstraction (product.md, direct feedback: admin-
-configurable provider/model/key instead of hardcoded Anthropic). Two
-operations per provider: `list_models` (for the admin panel's model
-dropdown — real models the given key can actually use, not a hand-maintained
-list that goes stale the moment a provider ships something new) and
-`stream_chat` (what apps.rag.services.stream_answer actually calls to
-generate an answer).
+"""Multi-provider LLM abstraction: the admin panel chooses provider, model
+and key (AIProviderConfig); this module is the only place that knows how to
+talk to each one. Two operations per provider:
 
-Anthropic goes through the `anthropic` SDK (already a project dependency,
-already proven working). OpenAI/Google/Mistral go through direct httpx calls
-against each provider's own public REST API rather than adding three more
-heavy SDK dependencies — consistent with how apps/search/adapters.py talks
-to government sites directly rather than through wrapper libraries, and
-keeps this dev machine's chronic disk-space constraint (docs/product.md
-§14.2) from getting worse for three SDKs whose only job here is "make one
-HTTP call."
+- `list_models`: the models the given key can actually use, fetched live,
+  for the admin panel's dropdown.
+- `stream_chat`: a conversation in, text chunks out.
 
-Honesty note: these are built against each provider's public, stable,
-widely-documented REST API contract (OpenAI Chat Completions, Google Gemini
-generateContent, Mistral's OpenAI-compatible endpoint) — not verified live
-in this session the way the reverse-engineered government endpoints
-elsewhere in this codebase were, since that would need real API keys for
-all three. Each function fails loudly (raises with the provider's own error
-body) rather than silently degrading, so a wrong assumption surfaces
-immediately against a real key instead of masquerading as success.
+Anthropic goes through its SDK. OpenAI, Google and Mistral go through plain
+httpx calls against each provider's public REST API rather than three more
+SDK dependencies.
+
+What has been run against a real key: Anthropic and Mistral. OpenAI and
+Google are written against their documented contracts and have never been
+exercised here; each raises ProviderError with the provider's own message
+rather than degrading quietly, so a wrong assumption shows up on first use.
 """
 
 import json
@@ -34,163 +25,247 @@ _TIMEOUT = 30.0
 _STREAM_TIMEOUT = 120.0
 _MAX_TOKENS = 4096
 
+Message = dict  # {'role': 'user' | 'assistant', 'content': str}
+
 
 class ProviderError(Exception):
-    """Raised with the provider's own error message where possible, so a
-    misconfigured key/model surfaces a real diagnostic, not a generic 500."""
+    """A provider call failed. `kind` says how, so callers can tell the
+    user something useful and decide whether retrying makes sense:
+
+    'auth'        the key was rejected (wrong, revoked, no access to the model)
+    'rate_limit'  too many requests or quota exhausted
+    'billing'     the provider account has no active subscription or credit
+    'timeout'     no answer in time, or the connection dropped
+    'unavailable' the provider reported a server-side failure
+    'bad_request' the provider rejected the request itself (e.g. unknown model)
+    'unknown'     anything else
+    """
+
+    def __init__(self, message: str, kind: str = 'unknown'):
+        super().__init__(message)
+        self.kind = kind
+
+
+class _Truncated:
+    """Yielded once, after the last text chunk, when the provider stopped
+    because it hit the output limit rather than because it was finished."""
+
+    def __repr__(self):
+        return 'TRUNCATED'
+
+
+TRUNCATED = _Truncated()
+
+
+def _kind_for_status(status: int) -> str:
+    if status in (401, 403):
+        return 'auth'
+    if status == 402:
+        return 'billing'
+    if status == 429:
+        return 'rate_limit'
+    if status in (400, 404, 422):
+        return 'bad_request'
+    if status >= 500:
+        return 'unavailable'
+    return 'unknown'
+
+
+def _raise_for_response(resp: httpx.Response) -> None:
+    if resp.status_code != 200:
+        if not resp.is_closed and not resp.is_stream_consumed:
+            resp.read()
+        raise ProviderError(resp.text[:1000], _kind_for_status(resp.status_code))
+
+
+def _translate_transport_errors(fn):
+    """Network-level failures become ProviderError('timeout'/'unavailable')
+    instead of leaking httpx exception types to callers."""
+
+    def wrapper(*args, **kwargs):
+        try:
+            yield from fn(*args, **kwargs)
+        except ProviderError:
+            raise
+        except httpx.TimeoutException as exc:
+            raise ProviderError(f'Zaman aşımı: {exc}', 'timeout') from exc
+        except httpx.HTTPError as exc:
+            raise ProviderError(f'Bağlantı hatası: {exc}', 'timeout') from exc
+
+    return wrapper
+
+
+def _get_models(url: str, **kwargs) -> dict:
+    try:
+        resp = httpx.get(url, timeout=_TIMEOUT, **kwargs)
+    except httpx.TimeoutException as exc:
+        raise ProviderError(f'Zaman aşımı: {exc}', 'timeout') from exc
+    except httpx.HTTPError as exc:
+        raise ProviderError(f'Bağlantı hatası: {exc}', 'timeout') from exc
+    _raise_for_response(resp)
+    return resp.json()
 
 
 # --- Anthropic ---------------------------------------------------------
 
 def _anthropic_list_models(api_key: str) -> list[str]:
-    resp = httpx.get(
+    payload = _get_models(
         'https://api.anthropic.com/v1/models',
         headers={'x-api-key': api_key, 'anthropic-version': '2023-06-01'},
-        timeout=_TIMEOUT,
     )
-    if resp.status_code != 200:
-        raise ProviderError(resp.text)
-    return [m['id'] for m in resp.json().get('data', [])]
+    return [m['id'] for m in payload.get('data', [])]
 
 
-def _anthropic_stream_chat(api_key: str, model: str, system: str, user_message: str) -> Iterator[str]:
+def _anthropic_stream_chat(api_key: str, model: str, system: str, messages: list[Message]) -> Iterator:
     import anthropic
 
-    client = anthropic.Anthropic(api_key=api_key)
-    with client.messages.stream(
-        model=model, max_tokens=_MAX_TOKENS, system=system,
-        messages=[{'role': 'user', 'content': user_message}],
-    ) as stream:
-        yield from stream.text_stream
+    client = anthropic.Anthropic(api_key=api_key, timeout=_STREAM_TIMEOUT, max_retries=1)
+    try:
+        with client.messages.stream(
+            model=model, max_tokens=_MAX_TOKENS, system=system, messages=messages,
+        ) as stream:
+            yield from stream.text_stream
+            if stream.get_final_message().stop_reason == 'max_tokens':
+                yield TRUNCATED
+    except anthropic.AuthenticationError as exc:
+        raise ProviderError(str(exc), 'auth') from exc
+    except anthropic.PermissionDeniedError as exc:
+        raise ProviderError(str(exc), 'auth') from exc
+    except anthropic.RateLimitError as exc:
+        raise ProviderError(str(exc), 'rate_limit') from exc
+    except (anthropic.APITimeoutError, anthropic.APIConnectionError) as exc:
+        raise ProviderError(str(exc), 'timeout') from exc
+    except (anthropic.BadRequestError, anthropic.NotFoundError) as exc:
+        raise ProviderError(str(exc), 'bad_request') from exc
+    except anthropic.APIStatusError as exc:
+        raise ProviderError(str(exc), _kind_for_status(exc.status_code)) from exc
 
 
-# --- OpenAI --------------------------------------------------------------
+# --- OpenAI-compatible chat completions (OpenAI, Mistral) ----------------
+
+def _openai_style_stream(url: str, api_key: str, model: str, system: str, messages: list[Message]) -> Iterator:
+    with httpx.stream(
+        'POST', url,
+        headers={'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'},
+        json={
+            'model': model, 'stream': True, 'max_tokens': _MAX_TOKENS,
+            'messages': [{'role': 'system', 'content': system}, *messages],
+        },
+        timeout=_STREAM_TIMEOUT,
+    ) as resp:
+        _raise_for_response(resp)
+        truncated = False
+        for line in resp.iter_lines():
+            if not line.startswith('data:'):
+                continue
+            payload = line[len('data:'):].strip()
+            if payload == '[DONE]':
+                break
+            choice = (json.loads(payload).get('choices') or [{}])[0]
+            if text := (choice.get('delta') or {}).get('content'):
+                yield text
+            if choice.get('finish_reason') == 'length':
+                truncated = True
+        if truncated:
+            yield TRUNCATED
+
 
 def _openai_list_models(api_key: str) -> list[str]:
-    resp = httpx.get(
-        'https://api.openai.com/v1/models',
-        headers={'Authorization': f'Bearer {api_key}'},
-        timeout=_TIMEOUT,
-    )
-    if resp.status_code != 200:
-        raise ProviderError(resp.text)
+    payload = _get_models('https://api.openai.com/v1/models', headers={'Authorization': f'Bearer {api_key}'})
     # Chat-capable models only, by convention of OpenAI's own model id
     # scheme — the endpoint returns everything including embeddings/
     # moderation/whisper models, which aren't valid chat targets.
-    ids = [m['id'] for m in resp.json().get('data', [])]
+    ids = [m['id'] for m in payload.get('data', [])]
     return sorted(mid for mid in ids if any(p in mid for p in ('gpt', 'o1', 'o3', 'o4', 'chatgpt')))
 
 
-def _openai_stream_chat(api_key: str, model: str, system: str, user_message: str) -> Iterator[str]:
-    with httpx.stream(
-        'POST', 'https://api.openai.com/v1/chat/completions',
-        headers={'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'},
-        json={
-            'model': model, 'stream': True, 'max_tokens': _MAX_TOKENS,
-            'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': user_message}],
-        },
-        timeout=_STREAM_TIMEOUT,
-    ) as resp:
-        if resp.status_code != 200:
-            resp.read()
-            raise ProviderError(resp.text)
-        for line in resp.iter_lines():
-            if not line.startswith('data:'):
-                continue
-            payload = line[len('data:'):].strip()
-            if payload == '[DONE]':
-                return
-            chunk = json.loads(payload)
-            delta = chunk.get('choices', [{}])[0].get('delta', {})
-            if text := delta.get('content'):
-                yield text
+@_translate_transport_errors
+def _openai_stream_chat(api_key: str, model: str, system: str, messages: list[Message]) -> Iterator:
+    yield from _openai_style_stream('https://api.openai.com/v1/chat/completions', api_key, model, system, messages)
 
-
-# --- Mistral (OpenAI-compatible chat completions API) --------------------
 
 def _mistral_list_models(api_key: str) -> list[str]:
-    resp = httpx.get(
-        'https://api.mistral.ai/v1/models',
-        headers={'Authorization': f'Bearer {api_key}'},
-        timeout=_TIMEOUT,
-    )
-    if resp.status_code != 200:
-        raise ProviderError(resp.text)
-    return sorted(m['id'] for m in resp.json().get('data', []))
+    payload = _get_models('https://api.mistral.ai/v1/models', headers={'Authorization': f'Bearer {api_key}'})
+    return sorted(m['id'] for m in payload.get('data', []))
 
 
-def _mistral_stream_chat(api_key: str, model: str, system: str, user_message: str) -> Iterator[str]:
-    with httpx.stream(
-        'POST', 'https://api.mistral.ai/v1/chat/completions',
-        headers={'Authorization': f'Bearer {api_key}', 'Content-Type': 'application/json'},
-        json={
-            'model': model, 'stream': True, 'max_tokens': _MAX_TOKENS,
-            'messages': [{'role': 'system', 'content': system}, {'role': 'user', 'content': user_message}],
-        },
-        timeout=_STREAM_TIMEOUT,
-    ) as resp:
-        if resp.status_code != 200:
-            resp.read()
-            raise ProviderError(resp.text)
-        for line in resp.iter_lines():
-            if not line.startswith('data:'):
-                continue
-            payload = line[len('data:'):].strip()
-            if payload == '[DONE]':
-                return
-            chunk = json.loads(payload)
-            delta = chunk.get('choices', [{}])[0].get('delta', {})
-            if text := delta.get('content'):
-                yield text
+@_translate_transport_errors
+def _mistral_stream_chat(api_key: str, model: str, system: str, messages: list[Message]) -> Iterator:
+    yield from _openai_style_stream('https://api.mistral.ai/v1/chat/completions', api_key, model, system, messages)
 
 
 # --- Google (Gemini API) --------------------------------------------------
 
 def _google_list_models(api_key: str) -> list[str]:
-    resp = httpx.get(
-        'https://generativelanguage.googleapis.com/v1beta/models',
-        params={'key': api_key},
-        timeout=_TIMEOUT,
-    )
-    if resp.status_code != 200:
-        raise ProviderError(resp.text)
-    models = resp.json().get('models', [])
+    payload = _get_models('https://generativelanguage.googleapis.com/v1beta/models', params={'key': api_key})
     # Only models that actually support chat generation — the endpoint also
     # lists embedding/vision-only/etc. models under the same list.
     return sorted(
         m['name'].removeprefix('models/')
-        for m in models
+        for m in payload.get('models', [])
         if 'generateContent' in m.get('supportedGenerationMethods', [])
     )
 
 
-def _google_stream_chat(api_key: str, model: str, system: str, user_message: str) -> Iterator[str]:
+@_translate_transport_errors
+def _google_stream_chat(api_key: str, model: str, system: str, messages: list[Message]) -> Iterator:
+    contents = [
+        {'role': 'model' if m['role'] == 'assistant' else 'user', 'parts': [{'text': m['content']}]}
+        for m in messages
+    ]
     with httpx.stream(
         'POST',
         f'https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent',
         params={'key': api_key, 'alt': 'sse'},
         headers={'Content-Type': 'application/json'},
         json={
-            'contents': [{'role': 'user', 'parts': [{'text': user_message}]}],
+            'contents': contents,
             'systemInstruction': {'parts': [{'text': system}]},
             'generationConfig': {'maxOutputTokens': _MAX_TOKENS},
         },
         timeout=_STREAM_TIMEOUT,
     ) as resp:
-        if resp.status_code != 200:
-            resp.read()
-            raise ProviderError(resp.text)
+        _raise_for_response(resp)
+        truncated = False
         for line in resp.iter_lines():
             if not line.startswith('data:'):
                 continue
             payload = line[len('data:'):].strip()
             if not payload:
                 continue
-            chunk = json.loads(payload)
-            for candidate in chunk.get('candidates', []):
-                for part in candidate.get('content', {}).get('parts', []):
+            for candidate in json.loads(payload).get('candidates', []):
+                for part in (candidate.get('content') or {}).get('parts', []):
                     if text := part.get('text'):
                         yield text
+                if candidate.get('finishReason') == 'MAX_TOKENS':
+                    truncated = True
+        if truncated:
+            yield TRUNCATED
+
+
+# --- stand-in for browser tests ------------------------------------------
+
+def _fake_stream_chat(api_key: str, model: str, system: str, messages: list[Message]) -> Iterator:
+    """A deterministic "model" so the browser tests can exercise the chat
+    screen — streaming, citation markers, the verification notice —
+    without a provider account. Only reachable when settings.AI_FAKE_PROVIDER
+    is on, which only the e2e settings do. It answers from the first
+    passage it was given, and misbehaves on request: a question containing
+    "uydur" gets an invented case number, one containing "hata" fails."""
+    last = messages[-1]['content']
+    question = last.rsplit('SORU: ', 1)[-1].rsplit('SON SORU: ', 1)[-1]
+    if 'ARAMA SORGUSU' in last:
+        yield question.split('\n')[0].strip()
+        return
+    if 'hata' in question.lower():
+        yield 'Yanıtın ilk kısmı. '
+        raise ProviderError('simulated outage', 'unavailable')
+    turn = sum(1 for m in messages if m['role'] == 'user')
+    yield f'({turn}. soru) Kaynaklara göre '
+    yield 'ilgili hüküm şöyledir [1.1]. '
+    if 'uydur' in question.lower():
+        yield 'Ayrıca Yargıtay 2019/4455 E. sayılı kararı da aynı yöndedir. '
+    yield 'Ayrıntı için kaynağı inceleyin [1].'
 
 
 _LIST_MODELS = {
@@ -211,12 +286,26 @@ _STREAM_CHAT = {
 def list_models(provider: str, api_key: str) -> list[str]:
     fn = _LIST_MODELS.get(provider)
     if fn is None:
-        raise ProviderError(f'Bilinmeyen sağlayıcı: {provider}')
+        raise ProviderError(f'Bilinmeyen sağlayıcı: {provider}', 'bad_request')
     return fn(api_key)
 
 
-def stream_chat(provider: str, api_key: str, model: str, system: str, user_message: str) -> Iterator[str]:
+def stream_chat(provider: str, api_key: str, model: str, system: str, messages: list[Message]) -> Iterator:
+    """Yields the answer as text chunks; may yield TRUNCATED once at the end.
+    `messages` is the conversation, oldest first, ending with a user turn."""
+    if provider == 'fake':
+        from django.conf import settings
+
+        if not getattr(settings, 'AI_FAKE_PROVIDER', False):
+            raise ProviderError('The fake provider is only available to the browser tests.', 'bad_request')
+        yield from _fake_stream_chat(api_key, model, system, messages)
+        return
     fn = _STREAM_CHAT.get(provider)
     if fn is None:
-        raise ProviderError(f'Bilinmeyen sağlayıcı: {provider}')
-    yield from fn(api_key, model, system, user_message)
+        raise ProviderError(f'Bilinmeyen sağlayıcı: {provider}', 'bad_request')
+    yield from fn(api_key, model, system, messages)
+
+
+def complete(provider: str, api_key: str, model: str, system: str, messages: list[Message]) -> str:
+    """The whole answer as one string, for short internal calls."""
+    return ''.join(chunk for chunk in stream_chat(provider, api_key, model, system, messages) if isinstance(chunk, str))

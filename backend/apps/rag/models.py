@@ -96,6 +96,13 @@ class ChatMessage(models.Model):
     # [{document_id, title, chunk_text, url}, ...] — resolved sources shown to the
     # user per product.md §5.1 "show the retrieval, not just the answer"
     citations = models.JSONField(default=list, blank=True)
+    # The result of checking the answer's references against its sources
+    # (apps.rag.verification): {'status', 'issues', 'cited'}. Empty for
+    # user messages and for the fixed replies that make no claims.
+    verification = models.JSONField(default=dict, blank=True)
+    # The answer stopped early — the provider failed or the user left —
+    # and what is stored is only the part that had arrived.
+    incomplete = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
