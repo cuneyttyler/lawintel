@@ -21,6 +21,7 @@ from apps.search.adapters import (
     DanistayAdapter,
     EmsalAdapter,
     MevzuatAdapter,
+    RateLimited,
     SourceUnavailable,
     YargitayAdapter,
     _strip_html,
@@ -402,9 +403,33 @@ def test_search_degrades_to_no_results_on_a_network_error(adapter_cls):
 
 @respx.mock
 @pytest.mark.parametrize('adapter_cls', [YargitayAdapter, DanistayAdapter, MevzuatAdapter])
-def test_document_fetch_returns_none_when_the_site_fails(adapter_cls):
-    respx.route().mock(return_value=httpx.Response(500))
+def test_a_document_that_is_not_there_is_none(adapter_cls):
+    respx.route().mock(return_value=httpx.Response(404))
     assert adapter_cls().fetch_document('1.2.3') is None
+
+
+@respx.mock
+@pytest.mark.parametrize('adapter_cls', [YargitayAdapter, DanistayAdapter, MevzuatAdapter])
+@pytest.mark.parametrize('failure,expected', [
+    (httpx.Response(500), SourceUnavailable),
+    (httpx.ConnectTimeout('timed out'), SourceUnavailable),
+    (httpx.Response(429, headers={'Retry-After': '120'}), RateLimited),
+])
+def test_a_site_that_fails_says_so_instead_of_looking_like_a_missing_document(adapter_cls, failure, expected):
+    """So the crawler stops and retries, rather than writing the document off."""
+    if isinstance(failure, Exception):
+        respx.route().mock(side_effect=failure)
+    else:
+        respx.route().mock(return_value=failure)
+    with pytest.raises(expected) as raised:
+        adapter_cls().fetch_document('1.2.3')
+    if expected is RateLimited:
+        assert raised.value.retry_after == 120
+
+
+def test_the_ministry_sites_share_one_pace_group():
+    assert YargitayAdapter.pace_group == DanistayAdapter.pace_group == EmsalAdapter.pace_group == 'adalet-karararama'
+    assert MevzuatAdapter.pace_group is None and AymAdapter.pace_group is None
 
 
 # --- live checks (pytest -m live) --------------------------------------------

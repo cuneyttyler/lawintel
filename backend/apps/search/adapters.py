@@ -88,9 +88,44 @@ class LiveResult:
 
 
 class SourceUnavailable(Exception):
-    """A listing request failed (timeout, HTTP error, unparseable body).
-    Distinct from "the page is empty": the crawler retries this with
-    backoff, where an empty page just ends the unit."""
+    """A request failed in a way that says nothing about the document
+    (timeout, refused connection, server error, unparseable body).
+    Distinct from "the page is empty" or "this document cannot be read":
+    the crawler stops the page and retries it later, where an empty page
+    just ends the unit."""
+
+
+class RateLimited(SourceUnavailable):
+    """The site answered 429: we are asking too often. `retry_after` is
+    the wait it asked for, in seconds, when it said."""
+
+    def __init__(self, message: str, retry_after: float | None = None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def _raise_for_refusal(url: str, resp: httpx.Response) -> None:
+    if resp.status_code == 429:
+        header = resp.headers.get('Retry-After', '')
+        raise RateLimited(f'{url}: 429 Too Many Requests', float(header) if header.isdigit() else None)
+    if resp.status_code >= 500:
+        raise SourceUnavailable(f'{url}: HTTP {resp.status_code}')
+
+
+_clients: dict = {}
+
+
+def _client() -> httpx.Client:
+    """One client per process, kept: it holds the cookies the sites' web
+    firewall sets, as a browser would, instead of arriving as a new
+    stranger on every request, and it reuses connections."""
+    import os
+
+    pid = os.getpid()   # a forked worker must not share its parent's sockets
+    if pid not in _clients:
+        _clients.clear()
+        _clients[pid] = httpx.Client(timeout=_CRAWL_TIMEOUT, follow_redirects=False)
+    return _clients[pid]
 
 
 @dataclass(frozen=True)
@@ -124,6 +159,11 @@ def _has_more(rows: list, page: int, page_size: int, total) -> bool:
 
 
 class BaseSourceAdapter(abc.ABC):
+    # Sites behind the same infrastructure see us as one client and limit
+    # us as one: their requests share a pace (apps.ingestion.crawler._pace).
+    # Defaults to the source's own key.
+    pace_group: str | None = None
+
     """One implementation per Source (e.g. YargitayAdapter, MevzuatAdapter)."""
 
     source_key: str
@@ -212,8 +252,7 @@ def _post_json(url: str, body: dict, *, extra_headers: dict | None = None) -> di
     if extra_headers:
         headers.update(extra_headers)
     try:
-        with httpx.Client(timeout=_TIMEOUT) as client:
-            resp = client.post(url, json=body, headers=headers)
+        resp = _client().post(url, json=body, headers=headers, timeout=_TIMEOUT)
         resp.raise_for_status()
         return resp.json()
     except Exception:
@@ -225,8 +264,11 @@ def _post_json_strict(url: str, body: dict) -> dict:
     looking like an empty answer — the crawler has to tell the two apart."""
     headers = {'User-Agent': _USER_AGENT, 'Content-Type': 'application/json; charset=utf-8'}
     try:
-        with httpx.Client(timeout=_CRAWL_TIMEOUT) as client:
-            resp = client.post(url, json=body, headers=headers)
+        resp = _client().post(url, json=body, headers=headers, timeout=_CRAWL_TIMEOUT)
+    except httpx.HTTPError as exc:
+        raise SourceUnavailable(f'{url}: {exc.__class__.__name__}: {exc}') from exc
+    _raise_for_refusal(url, resp)
+    try:
         resp.raise_for_status()
         payload = resp.json()
     except Exception as exc:
@@ -242,22 +284,36 @@ def _tr_date(iso_date: str) -> str:
 
 
 def _get(url: str, params: dict | None = None, *, extra_headers: dict | None = None) -> httpx.Response | None:
+    """None when this document cannot be had (not found, refused as a bad
+    request). Raises SourceUnavailable when the site itself is the problem
+    (unreachable, overloaded, rate-limiting us): the crawler must then stop
+    and come back, not record the document as unreadable and move on.
+    Live search catches both."""
     headers = {'User-Agent': _USER_AGENT}
     if extra_headers:
         headers.update(extra_headers)
     try:
-        with httpx.Client(timeout=_TIMEOUT) as client:
-            resp = client.get(url, params=params, headers=headers)
-        resp.raise_for_status()
-        return resp
-    except Exception:
+        resp = _client().get(url, params=params, headers=headers, timeout=_TIMEOUT)
+    except httpx.HTTPError as exc:
+        raise SourceUnavailable(f'{url}: {exc.__class__.__name__}: {exc}') from exc
+    _raise_for_refusal(url, resp)
+    if resp.status_code >= 400:
         return None
+    return resp
 
 
 # --- Yargıtay -------------------------------------------------------------
 
+# Yargıtay, Danıştay and UYAP Emsal are served from one Ministry of Justice
+# network (212.175.130.0/24) behind the same web firewall, which rate-limits
+# per client address across all three: paced separately at one request a
+# second each, they answered 429 within a minute (2026-10-14).
+_ADALET_KARARARAMA = 'adalet-karararama'
+
+
 class YargitayAdapter(BaseSourceAdapter):
     source_key = 'tr-yargitay'
+    pace_group = _ADALET_KARARARAMA
     BASE_URL = 'https://karararama.yargitay.gov.tr'
     crawl_unit_kinds = ('keyword', 'day')
     TITLE_PREFIX = 'Yargıtay'
@@ -379,6 +435,7 @@ class EmsalAdapter(YargitayAdapter):
 
 class DanistayAdapter(BaseSourceAdapter):
     source_key = 'tr-danistay'
+    pace_group = _ADALET_KARARARAMA
     BASE_URL = 'https://karararama.danistay.gov.tr'
     crawl_unit_kinds = ('keyword', 'day')
     TITLE_PREFIX = 'Danıştay'

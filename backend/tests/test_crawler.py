@@ -11,7 +11,15 @@ from apps.documents.models import Document
 from apps.ingestion import crawler
 from apps.ingestion.models import CrawlJob
 from apps.ingestion.tasks import start_incremental_crawls
-from apps.search.adapters import ADAPTER_REGISTRY, CrawlUnit, ListPage, LiveResult, RawDocument, SourceUnavailable
+from apps.search.adapters import (
+    ADAPTER_REGISTRY,
+    CrawlUnit,
+    ListPage,
+    LiveResult,
+    RateLimited,
+    RawDocument,
+    SourceUnavailable,
+)
 from apps.search.tasks import embed_pending_documents
 
 from .factories import DocumentFactory, SourceFactory
@@ -414,17 +422,78 @@ def counting_cache(settings):
     cache.clear()
 
 
-def test_requests_to_one_site_wait_for_each_other_whoever_makes_them(counting_cache, monkeypatch):
+def test_requests_to_one_pace_group_wait_for_each_other_whoever_makes_them(counting_cache, monkeypatch):
     slept = []
     monkeypatch.setattr('apps.ingestion.crawler.time.sleep', lambda seconds: slept.append(seconds))
-    yargitay, danistay = SourceFactory(key='tr-yargitay'), SourceFactory(key='tr-danistay')
+    yargitay, danistay, aym = (SourceFactory(key=k) for k in ('tr-yargitay', 'tr-danistay', 'tr-aym'))
 
     crawler._pace(yargitay)
     assert slept == []                 # the first request goes at once
-    crawler._pace(danistay)
-    assert slept == []                 # another site is not held up
-    crawler._pace(yargitay)            # a second request to the same site, from any job, waits
+    crawler._pace(aym)
+    assert slept == []                 # a site elsewhere is not held up
+    crawler._pace(danistay)            # Danıştay shares Yargıtay's infrastructure: it waits its turn
     assert slept and all(s == 0.25 for s in slept)
+
+
+def test_pace_intervals_come_from_the_group_and_a_429_doubles_them(counting_cache, settings):
+    settings.CRAWL_PACE_SECONDS = {'adalet-karararama': 3, 'tr-aym': 1}
+    yargitay, emsal, aym = (SourceFactory(key=k) for k in ('tr-yargitay', 'tr-emsal', 'tr-aym'))
+    assert (crawler.pace_interval(yargitay), crawler.pace_interval(aym)) == (3, 1)
+
+    assert crawler.slow_down(yargitay) == 2
+    assert crawler.pace_interval(emsal) == 6            # the whole group slows down
+    assert crawler.pace_interval(aym) == 1              # nobody else does
+    for _ in range(5):
+        crawler.slow_down(emsal)
+    assert crawler.pace_interval(yargitay) == 3 * crawler.MAX_SLOWDOWN
+
+
+def test_a_429_on_the_listing_waits_minutes_and_slows_the_group(fake, source, counting_cache):
+    fake.listing_errors = [RateLimited('429 Too Many Requests')]
+    fake.pages = {('all', '', 0): (['a'], False)}
+    job = _job(source)
+
+    delay = crawler.run_step(job.id, _prepared(job))
+
+    job.refresh_from_db()
+    assert delay == crawler.RATE_LIMIT_BACKOFF_SECONDS
+    assert (job.status, job.consecutive_failures, job.cursor['page']) == ('running', 1, 0)
+    assert '429' in job.current_status_note and 'dk sonra' in job.current_status_note
+    assert crawler.pace_interval(source) == 2           # was 1
+
+
+def test_a_429_honours_retry_after_when_it_is_longer(fake, source, counting_cache):
+    fake.listing_errors = [RateLimited('429', retry_after=1800)]
+    job = _job(source)
+    assert crawler.run_step(job.id, _prepared(job)) == 1800
+
+
+def test_a_site_failing_mid_page_is_retried_not_written_off(fake, source, monkeypatch):
+    """Before: a document whose fetch failed was counted as unreadable and
+    the crawl moved on, so a backfill never came back for it."""
+    fake.pages = {('all', '', 0): (['a', 'b', 'c'], False)}
+    original = FakeAdapter.fetch_document
+
+    def flaky(self, external_id, **kwargs):
+        if external_id == 'b' and not getattr(flaky, 'recovered', False):
+            raise RateLimited('429')
+        return original(self, external_id, **kwargs)
+
+    monkeypatch.setattr(FakeAdapter, 'fetch_document', flaky)
+    job = _job(source)
+    token = _prepared(job)
+
+    assert crawler.run_step(job.id, token) == crawler.RATE_LIMIT_BACKOFF_SECONDS
+    job.refresh_from_db()
+    assert (job.cursor['unit'], job.cursor['page']) == (0, 0)         # same page next time
+    assert (job.documents_created, job.documents_failed) == (1, 0)    # 'a' kept; 'b' not written off
+    assert list(Document.objects.filter(source=source).values_list('external_id', flat=True)) == ['a']
+
+    flaky.recovered = True
+    assert crawler.run_step(job.id, token) is None                    # the page again, to the end
+    job.refresh_from_db()
+    assert job.status == 'done'
+    assert (job.documents_created, job.documents_skipped, job.documents_failed) == (3, 1, 0)
 
 
 def test_both_kinds_of_job_go_through_the_pace(fake, source, monkeypatch):

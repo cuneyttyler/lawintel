@@ -166,6 +166,14 @@ CELERY_BEAT_SCHEDULE = {
 # How far back the daily crawl re-reads sources that list by date. Courts
 # publish decisions with a delay, so this is deliberately more than a day.
 CRAWL_INCREMENTAL_LOOKBACK_DAYS = int(os.environ.get('CRAWL_INCREMENTAL_LOOKBACK_DAYS', '14'))
+# Seconds between requests to each pace group (crawler._pace): a site, or
+# sites behind the same infrastructure, which limits us as one client.
+CRAWL_PACE_SECONDS = {
+    'adalet-karararama': int(os.environ.get('CRAWL_PACE_ADALET_SECONDS', '3')),   # Yargıtay, Danıştay, UYAP Emsal
+    'tr-mevzuat': int(os.environ.get('CRAWL_PACE_MEVZUAT_SECONDS', '2')),
+    'tr-aym': int(os.environ.get('CRAWL_PACE_AYM_SECONDS', '1')),
+}
+
 # For sources with no date listing: the daily run stops after this many
 # listing pages in a row with nothing new.
 CRAWL_DAILY_KNOWN_PAGES = int(os.environ.get('CRAWL_DAILY_KNOWN_PAGES', '3'))

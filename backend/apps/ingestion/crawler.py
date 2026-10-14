@@ -24,7 +24,7 @@ from django.utils import timezone
 
 from apps.documents.models import Document
 from apps.jurisdictions.models import Source
-from apps.search.adapters import ADAPTER_REGISTRY, CrawlUnit, LiveResult, RawDocument, SourceUnavailable
+from apps.search.adapters import ADAPTER_REGISTRY, CrawlUnit, LiveResult, RateLimited, RawDocument, SourceUnavailable
 
 from .models import CrawlJob
 
@@ -48,11 +48,20 @@ _BACKOFF_CAP_SECONDS = 900
 # Pause between listing pages of one job. Overridable per source through
 # Source.config, e.g. {"crawl_delay_seconds": 2}.
 DEFAULT_STEP_DELAY_SECONDS = 1.0
-# The least time between any two requests to one site, whichever job and
-# whichever worker makes them (see _pace). Whole seconds: the cache's
-# expiry is. Overridable per source: {"crawl_min_interval_seconds": 2}.
+# The least time between any two requests to one pace group (a site, or
+# sites sharing infrastructure), whichever job and worker makes them (see
+# _pace). Whole seconds: the cache's expiry is. Per group in
+# settings.CRAWL_PACE_SECONDS; per source in Source.config as
+# {"crawl_min_interval_seconds": 2}.
 DEFAULT_MIN_INTERVAL_SECONDS = 1
-_PACE_MAX_WAIT_SECONDS = 120
+_PACE_MAX_WAIT_SECONDS = 600
+
+# A 429 means "slower": the group's interval is doubled (up to 8x) for
+# SLOWDOWN_HOURS, and the job waits at least RATE_LIMIT_BACKOFF_SECONDS.
+MAX_SLOWDOWN = 8
+SLOWDOWN_HOURS = 6
+RATE_LIMIT_BACKOFF_SECONDS = 300
+_RATE_LIMIT_BACKOFF_CAP_SECONDS = 3600
 
 
 class CrawlConfigError(ValueError):
@@ -111,15 +120,40 @@ def new_run_token() -> str:
     return secrets.token_hex(8)
 
 
+def pace_group(source: Source) -> str:
+    adapter_cls = ADAPTER_REGISTRY.get(source.key)
+    return getattr(adapter_cls, 'pace_group', None) or source.key
+
+
+def pace_interval(source: Source) -> int:
+    """Seconds between requests to this source's group, slowdown included."""
+    from django.conf import settings
+
+    group = pace_group(source)
+    base = (source.config or {}).get('crawl_min_interval_seconds')
+    if base is None:
+        base = settings.CRAWL_PACE_SECONDS.get(group, DEFAULT_MIN_INTERVAL_SECONDS)
+    slowdown = int(cache.get(f'crawl-slowdown:{group}', 1) or 1)
+    return max(1, int(round(float(base)))) * slowdown
+
+
+def slow_down(source: Source) -> int:
+    """Doubles the group's interval after a 429, up to MAX_SLOWDOWN times,
+    for SLOWDOWN_HOURS from the latest 429. Returns the new factor."""
+    key = f'crawl-slowdown:{pace_group(source)}'
+    factor = min(int(cache.get(key, 1) or 1) * 2, MAX_SLOWDOWN)
+    cache.set(key, factor, timeout=SLOWDOWN_HOURS * 3600)
+    return factor
+
+
 def _pace(source: Source) -> None:
-    """Waits until this site may be asked again. A slot is a cache key that
-    lives for the minimum interval; whoever creates it may make one request.
-    With the cache shared (Redis in production), a backfill and a daily job
-    on the same source, on different workers, take turns instead of adding
-    their rates together."""
-    interval = max(1, int(round(float((source.config or {}).get('crawl_min_interval_seconds',
-                                                                  DEFAULT_MIN_INTERVAL_SECONDS)))))
-    key = f'crawl-pace:{source.key}'
+    """Waits until this source's pace group may be asked again. A slot is a
+    cache key that lives for the interval; whoever creates it may make one
+    request. With the cache shared (Redis in production), every job on
+    every worker that reaches the same infrastructure takes turns, instead
+    of adding their rates together."""
+    interval = pace_interval(source)
+    key = f'crawl-pace:{pace_group(source)}'
     waited = 0.0
     while not cache.add(key, 1, timeout=interval):
         if waited >= _PACE_MAX_WAIT_SECONDS:
@@ -187,6 +221,8 @@ def run_step(job_id, token: str) -> float | None:
     try:
         _pace(job.source)
         listing = adapter.list_page(unit, page, job.page_size)
+    except RateLimited as exc:
+        return _rate_limited(job, exc)
     except SourceUnavailable as exc:
         return _listing_failed(job, str(exc))
     except Exception:
@@ -195,6 +231,7 @@ def run_step(job_id, token: str) -> float | None:
 
     config = job.source.config or {}
     created = updated = skipped = failed = 0
+    interrupted: SourceUnavailable | None = None
     existing_by_id = {
         doc.external_id: doc
         for doc in Document.objects.filter(source=job.source, external_id__in=[s.external_id for s in listing.stubs])
@@ -209,6 +246,12 @@ def run_step(job_id, token: str) -> float | None:
             _pace(job.source)
             try:
                 raw = adapter.fetch_document(stub.external_id, metadata=stub.metadata)
+            except SourceUnavailable as exc:
+                # The site, not the document, is the problem: stop here and
+                # do this page again later. What was stored stays stored and
+                # is skipped next time; nothing is written off as unreadable.
+                interrupted = exc
+                break
             except Exception:
                 raw = None
         if raw is None or not raw.full_text.strip():
@@ -219,6 +262,9 @@ def run_step(job_id, token: str) -> float | None:
             created += 1
         else:
             updated += 1
+
+    if interrupted is not None:
+        return _page_interrupted(job, token, interrupted, created, updated, skipped, failed)
 
     known_streak = 0 if created else int(job.cursor.get('known_streak', 0)) + 1
     unit_done = (
@@ -265,7 +311,7 @@ def _finish(job: CrawlJob) -> None:
     return None
 
 
-def _listing_failed(job: CrawlJob, message: str) -> float | None:
+def _listing_failed(job: CrawlJob, message: str, *, note: str = '') -> float | None:
     failures = job.consecutive_failures + 1
     log = f'[{timezone.now():%Y-%m-%d %H:%M}] {message}\n{job.error_log}'[:8000]
     if failures >= MAX_CONSECUTIVE_FAILURES:
@@ -274,8 +320,42 @@ def _listing_failed(job: CrawlJob, message: str) -> float | None:
             current_status_note=f'Kaynak {failures} kez yanıt vermedi; tarama duraklatıldı.',
         )
         return None
-    CrawlJob.objects.filter(id=job.id).update(consecutive_failures=failures, error_log=log)
-    return float(min(_BACKOFF_BASE_SECONDS * 2 ** (failures - 1), _BACKOFF_CAP_SECONDS))
+    delay = float(min(_BACKOFF_BASE_SECONDS * 2 ** (failures - 1), _BACKOFF_CAP_SECONDS))
+    CrawlJob.objects.filter(id=job.id).update(
+        consecutive_failures=failures, error_log=log,
+        current_status_note=(note or f'Kaynak yanıt vermedi; {int(delay)} sn sonra yeniden denenecek.')[:255],
+    )
+    return delay
+
+
+def _page_interrupted(job, token, exc, created, updated, skipped, failed) -> float | None:
+    """A page cut short by the site: keep the counts, leave the cursor on
+    this page, and wait as for a failed listing."""
+    still_ours = CrawlJob.objects.filter(id=job.id, cursor__token=token).update(
+        documents_created=F('documents_created') + created,
+        documents_updated=F('documents_updated') + updated,
+        documents_skipped=F('documents_skipped') + skipped,
+        documents_failed=F('documents_failed') + failed,
+    )
+    if not still_ours:
+        return None
+    if isinstance(exc, RateLimited):
+        return _rate_limited(job, exc)
+    return _listing_failed(job, str(exc))
+
+
+def _rate_limited(job: CrawlJob, exc: RateLimited) -> float | None:
+    """The site said we ask too often. Slow the whole pace group down, and
+    wait longer than for an ordinary failure: retrying soon would only
+    prolong the block."""
+    factor = slow_down(job.source)
+    failures = job.consecutive_failures + 1
+    wait = max(exc.retry_after or 0,
+               min(RATE_LIMIT_BACKOFF_SECONDS * 2 ** (failures - 1), _RATE_LIMIT_BACKOFF_CAP_SECONDS))
+    note = (f'Kaynak çok sık istek yaptığımızı bildirdi (429); istek aralığı {pace_interval(job.source)} sn '
+            f'oldu ({factor}x), {int(wait // 60)} dk sonra sürecek.')
+    delay = _listing_failed(job, str(exc), note=note)
+    return None if delay is None else float(wait)
 
 
 # --- starting and controlling jobs -------------------------------------------
