@@ -276,7 +276,14 @@ def run_step(job_id, token: str) -> float | None:
         doc.external_id: doc
         for doc in Document.objects.filter(source=job.source, external_id__in=[s.external_id for s in listing.stubs])
     }
+    floor = job.date_from if job.mode == CrawlJob.Mode.FULL else None
     for stub in listing.stubs:
+        decided = (stub.metadata or {}).get('decision_date')
+        if floor and decided and decided < floor:
+            # Older than the job asks for. A listing that is not in date
+            # order (AYM's) is still read to the end; only the fetch is saved.
+            skipped += 1
+            continue
         existing = existing_by_id.get(stub.external_id)
         if existing is not None and not job.refresh_existing:
             skipped += 1

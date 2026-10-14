@@ -191,3 +191,43 @@ def test_indexing_twice_gives_the_same_result():
 def test_source_facts_are_kept():
     doc = index_document(DocumentFactory(full_text=EMSAL), source_facts={'outcome': 'Esas (İhlal)', 'gazette_number': ''})
     assert doc.facts['source'] == {'outcome': 'Esas (İhlal)'}
+
+
+APPEAL = """T.C.
+ADANA BÖLGE ADLİYE MAHKEMESİ
+17. HUKUK DAİRESİ
+DOSYA NO : 2026/1566
+KARAR NO : 2026/1707
+İNCELENEN KARARIN MAHKEMESİ : ADANA 3. ASLİYE TİCARET MAHKEMESİ
+KARAR TARİHİ : 22/05/2026
+NUMARASI : 2026/495 Esas 2026/335 Karar
+DAVACI : ...
+KARAR TARİHİ : 02/10/2026
+Davanın REDDİNE dair verilen karara karşı istinaf başvurusunun esastan REDDİNE, kesin olmak üzere karar verildi.
+""" + 'Gerekçe metni. ' * 40
+
+
+def test_an_appeal_decision_is_read_without_the_decision_under_review():
+    facts = x.extract_decision(APPEAL)
+    assert (facts['esas_no'], facts['karar_no'], facts['decision_date']) == ('2026/1566', '2026/1707', '2026-10-02')
+
+
+def test_a_listing_value_found_elsewhere_in_the_heading_is_not_a_disagreement():
+    facts = {'decision_date': '2026-05-22', 'esas_no': '2026/1566'}
+    assert x.compare_with_listing(facts, esas_no='2026/1566', karar_no='', decision_date='2026-10-02', text=APPEAL) == []
+    assert x.compare_with_listing(facts, esas_no='2026/9999', karar_no='', decision_date='2026-10-02', text=APPEAL) == ['esas_no']
+
+
+def test_a_reindex_undoes_a_correction_that_was_a_misreading():
+    """Indexed once with the old reading (the reviewed decision's date taken
+    as the court's), then re-indexed: the listing's date comes back."""
+    doc = DocumentFactory(decision_date=datetime.date(2026, 5, 22), esas_no='2026/1566', karar_no='2026/1707',
+                          full_text=APPEAL)
+    doc.facts = {'listing': {'esas_no': '2026/1566', 'karar_no': '2026/1707', 'decision_date': '2026-10-02'}}
+    doc.quality_issues = ['listing_decision_date']
+    doc.save()
+
+    index_document(Document.objects.get(id=doc.id))
+
+    doc.refresh_from_db()
+    assert str(doc.decision_date) == '2026-10-02' and doc.quality_issues == []

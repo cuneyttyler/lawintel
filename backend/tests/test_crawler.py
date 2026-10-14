@@ -581,3 +581,25 @@ def test_resuming_or_cancelling_clears_the_error_messages(fake, source, monkeypa
     assert crawler.cancel_job(paused)
     paused.refresh_from_db()
     assert (paused.status, paused.error_log) == ('cancelled', '')
+
+
+def test_a_full_list_crawl_can_skip_decisions_older_than_a_date(fake, source):
+    """AYM's listing is not in date order, so it is read to the end and only
+    the fetches of older decisions are saved."""
+    original = FakeAdapter.list_page
+
+    def dated(self, unit, page, page_size):
+        listing = original(self, unit, page, page_size)
+        for stub in listing.stubs:
+            stub.metadata['decision_date'] = date(2019, 6, 1) if stub.external_id.startswith('old') else date(2021, 1, 1)
+        return listing
+
+    FakeAdapter.list_page = dated
+    try:
+        fake.pages = {('all', '', 0): (['new1', 'old1'], True), ('all', '', 1): (['old2', 'new2'], False)}
+        job = _run(_job(source, date_from=date(2020, 1, 1)))
+    finally:
+        FakeAdapter.list_page = original
+
+    assert fake.fetched == ['new1', 'new2']
+    assert (job.status, job.documents_created, job.documents_skipped) == ('done', 2, 2)

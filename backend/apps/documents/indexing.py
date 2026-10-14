@@ -38,7 +38,15 @@ def index_document(document: Document, *, source_facts: dict | None = None) -> D
             f: str(getattr(document, f) or '') for f in _LISTING_FIELDS}
         disagreements = extraction.compare_with_listing(
             facts, esas_no=listing['esas_no'], karar_no=listing['karar_no'], decision_date=listing['decision_date'] or None,
+            text=document.full_text,
         )
+        if (document.facts or {}).get('listing'):
+            # Re-indexing after a better reading: fields corrected before
+            # but no longer in disagreement go back to the listing's value.
+            for field in set(_LISTING_FIELDS) - set(disagreements):
+                if listing.get(field):
+                    value = listing[field]
+                    setattr(document, field, datetime.date.fromisoformat(value) if field == 'decision_date' else value)
         if disagreements:
             facts['listing'] = listing
             issues += [f'listing_{f}' for f in disagreements]

@@ -72,6 +72,15 @@ _KARAR_PATTERNS = [
 _DECISION_DATE_PATTERNS = [
     re.compile(rf'(?:KARAR|Karar)\s*TAR{_I}H{_I}\s*:?\s*{_DATE}', re.IGNORECASE),
 ]
+# In an appeal decision the heading also describes the decision under
+# review ("İNCELENEN KARARIN MAHKEMESİ ... TARİHİ ... NUMARASI ...", "İLK
+# DERECE MAHKEMESİ ..."), with its own date and numbers. That block is set
+# aside when reading the court's own.
+_REVIEWED_BLOCK_RE = re.compile(
+    r'(?:İNCELENEN\s+KARARIN|İLK\s+DERECE\s+MAHKEMES[İI]|İSTİNAF\s+İNCELEMES[İI]\s+YAPILAN)'
+    r'[^\n]*(?:\n(?![^\n]*(?:DAVACI|DAVALI|BAŞKAN|DAVA\s*:))[^\n]*){0,5}',
+    re.IGNORECASE,
+)
 _FILING_DATE_RE = re.compile(rf'DAVA\s*TAR{_I}H{_I}\s*:?\s*{_DATE}', re.IGNORECASE)
 # How one court system prints dates: "Tue Oct 14 00:00:00 TRT 2025".
 _MONTHS = {m: i + 1 for i, m in enumerate('Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split())}
@@ -131,7 +140,7 @@ def _outcome(text: str) -> str:
 
 def extract_decision(text: str) -> dict:
     """What a decision says about itself. Keys are present only when read."""
-    head = text[:2500]
+    head = _REVIEWED_BLOCK_RE.sub('\n', text[:2500])
     facts: dict = {}
     if match := _COMBINED_RE.search(head):
         facts['esas_no'], facts['karar_no'] = _number(match, 1), _number(match, 3)
@@ -266,14 +275,23 @@ def rejection_reason(text: str, doc_type: str) -> str:
     return ''
 
 
-def compare_with_listing(facts: dict, *, esas_no: str, karar_no: str, decision_date) -> list[str]:
-    """Where the text and the source's listing disagree, by field."""
+def compare_with_listing(facts: dict, *, esas_no: str, karar_no: str, decision_date, text: str = '') -> list[str]:
+    """Where the text and the source's listing disagree, by field. A listing
+    value that appears anywhere in the heading as such a number or date is
+    not a disagreement: headings also carry the dates and numbers of the
+    decision under review, of the written reasons, and so on."""
+    head = (text or '')[:2500]
+    numbers = {_number(m) for m in re.finditer(_NUMBER, head)}
+    dates = {d.isoformat() for m in re.finditer(_DATE, head) if (d := _date(m))}
     issues = []
-    if facts.get('esas_no') and esas_no and facts['esas_no'] != _normal_number(esas_no):
+    if facts.get('esas_no') and esas_no and facts['esas_no'] != _normal_number(esas_no) \
+            and _normal_number(esas_no) not in numbers:
         issues.append('esas_no')
-    if facts.get('karar_no') and karar_no and facts['karar_no'] != _normal_number(karar_no):
+    if facts.get('karar_no') and karar_no and facts['karar_no'] != _normal_number(karar_no) \
+            and _normal_number(karar_no) not in numbers:
         issues.append('karar_no')
-    if facts.get('decision_date') and decision_date and facts['decision_date'] != str(decision_date):
+    if facts.get('decision_date') and decision_date and facts['decision_date'] != str(decision_date) \
+            and str(decision_date) not in dates:
         issues.append('decision_date')
     return issues
 

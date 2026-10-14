@@ -46,7 +46,8 @@ class CrawlJob(models.Model):
     seed_keywords = models.JSONField(default=list, blank=True)
     max_pages = models.PositiveIntegerField(default=5)
     page_size = models.PositiveIntegerField(default=20)
-    # DATE_RANGE only: every decision dated within [date_from, date_to].
+    # DATE_RANGE: every decision dated within [date_from, date_to]. FULL:
+    # date_from alone, optional, skips decisions dated before it.
     date_from = models.DateField(null=True, blank=True)
     date_to = models.DateField(null=True, blank=True)
     # Finish a unit as soon as one of its pages holds nothing new. For

@@ -77,6 +77,9 @@ class CrawlJobCreateSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({'date_from': ['Başlangıç tarihi bitiş tarihinden sonra olamaz.']})
             if date_to > timezone.localdate():
                 raise serializers.ValidationError({'date_to': ['Bitiş tarihi gelecekte olamaz.']})
+        elif mode == CrawlJob.Mode.FULL:
+            # Optional for a full list: decisions dated before it are not fetched.
+            attrs['date_to'] = None
         else:
             attrs['date_from'] = attrs['date_to'] = None
         if mode != CrawlJob.Mode.SEED_KEYWORDS:

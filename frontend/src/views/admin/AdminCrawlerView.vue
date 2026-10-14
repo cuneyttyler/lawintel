@@ -17,6 +17,8 @@ const pageSize = ref(100)
 const dateFrom = ref('')
 const dateTo = ref(new Date().toISOString().slice(0, 10))
 const refreshExisting = ref(false)
+// Full list only, optional: decisions dated before it are not fetched.
+const oldestDate = ref('')
 
 const starting = ref(false)
 const startError = ref('')
@@ -136,6 +138,7 @@ async function startCrawl() {
           }
         : {}),
       ...(mode.value === 'date_range' ? { date_from: dateFrom.value, date_to: dateTo.value } : {}),
+      ...(mode.value === 'full' && oldestDate.value ? { date_from: oldestDate.value } : {}),
     })
     seedKeywords.value = ''
     await Promise.all([loadJobs(), loadCoverage(), loadMissedSearches()])
@@ -355,6 +358,20 @@ onUnmounted(() => {
         </label>
         <span v-if="dayCount" class="text-xs" style="color: var(--color-text-muted)">
           {{ number(dayCount) }} gün taranacak
+        </span>
+      </div>
+
+      <div v-if="mode === 'full'" class="flex flex-wrap items-center gap-3">
+        <label class="text-sm">
+          En eski karar tarihi
+          <input
+            v-model="oldestDate" type="date" :max="today"
+            class="ml-2 rounded-lg border px-2 py-1"
+            style="border-color: var(--color-border); background: var(--color-surface)"
+          />
+        </label>
+        <span class="text-xs" style="color: var(--color-text-muted)">
+          İsteğe bağlı. Liste yine sonuna kadar okunur, bu tarihten eski kararlar indirilmez. Mevzuatta boş bırakın.
         </span>
       </div>
 
