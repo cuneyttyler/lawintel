@@ -6,7 +6,7 @@ It was compiled on 2026-10-13 by reading the routes, views and API code. Nothing
 
 Automated tests were added afterwards, in Phase 1 of the development plan: a backend suite in `backend/tests/` and browser tests in `frontend/e2e/`. Lines below that changed as a result of that work have been updated.
 
-Local URLs: frontend `http://localhost:5181/`, API `http://127.0.0.1:5001/api/v1/`, Django admin `http://127.0.0.1:5001/admin/`. API paths below are relative to the API base.
+Local URLs: frontend `http://localhost:5181/`, API `http://127.0.0.1:5001/api/v1/`, Django admin `http://127.0.0.1:5001/django-admin/`. API paths below are relative to the API base.
 
 ## 1. Authentication and session
 
@@ -231,7 +231,7 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 - Active-config banner with a masked key (last 4 characters).
 - Falls back to the `ANTHROPIC_API_KEY` environment variable when nothing is configured.
 
-### Django admin (`:5001/admin/`)
+### Django admin (`/django-admin/`)
 
 - CRUD for users, organizations, countries, sources, documents, citation links, matters, folders, library items, deadline rules, deadlines, petition templates, fee calculations, chat sessions, UYAP devices and case files.
 - A second crawler start form on the CrawlJob list. It starts each source's default crawl only; date ranges and pause/resume/cancel are in the app's own admin panel.

@@ -729,7 +729,7 @@ def test_search_survives_hostile_input(auth_client, query):
 def test_admin_sign_in_attempts_are_limited_per_address(client, counting_cache):
     from apps.api import middleware
 
-    url = '/admin/login/'
+    url = '/django-admin/login/'
     for _ in range(middleware.ADMIN_LOGIN_ATTEMPTS):
         assert client.post(url, {'username': 'x@example.com', 'password': 'yanlis'}).status_code == 200   # the form again
     blocked = client.post(url, {'username': 'x@example.com', 'password': 'yanlis'})

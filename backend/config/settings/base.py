@@ -58,7 +58,9 @@ MIDDLEWARE = [
 
 ROOT_URLCONF = 'config.urls'
 # Where the Django admin is mounted (config/urls.py and the admin sign-in limit).
-ADMIN_URL_PATH = 'admin/'
+# Not "admin/": in production the app and the API share one address, and
+# /admin/... is the app's own admin panel (Admin Paneli).
+ADMIN_URL_PATH = 'django-admin/'
 
 TEMPLATES = [
     {

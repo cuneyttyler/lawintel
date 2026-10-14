@@ -35,7 +35,7 @@ What was checked before launch, what was found, and what is still open. Done on 
 - **No independent review.** Before launch, someone who did not write this should attack it, the upload and UYAP sync paths first.
 - **Tokens in `localStorage`.** Any script running on the page can read them. The content policy narrows that; moving the refresh token to an `HttpOnly` cookie would remove it, at the cost of CSRF handling. Not done.
 - **No two-factor sign-in**, for users or for staff. Staff accounts reach the crawler controls and the AI provider key.
-- **The Django admin is on the public address.** Rate-limited now, but restricting `/admin/` to known addresses at the proxy would be better.
+- **The Django admin is on the public address.** Rate-limited now, but restricting `/django-admin/` to known addresses at the proxy would be better.
 - **Prompt injection through documents.** An uploaded or crawled document can contain instructions aimed at the model. The model has no tools and its output is shown as text, so the damage is a misleading answer; the citation check would flag invented references but not a persuasive false summary.
 - **Uploaded files are not virus-scanned.** They are parsed, not executed or served, but they are stored.
 - **No audit log** of staff actions or of access to case data.

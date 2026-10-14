@@ -47,7 +47,7 @@ Crawls started from Admin Paneli → Crawler run on the worker. `make dev` does 
 
 E-mails (verification, password reset, reminders) are printed to the console of the process that sends them unless `EMAIL_BACKEND` and the `EMAIL_*` variables in `backend/.env` point at a real mail server. Uploaded documents are stored under `backend/media/`, which is not in git.
 
-Open `http://localhost:5181/` and register. The API is at `http://127.0.0.1:5001/api/v1/` and the Django admin at `http://127.0.0.1:5001/admin/`.
+Open `http://localhost:5181/` and register. The API is at `http://127.0.0.1:5001/api/v1/` and the Django admin at `http://127.0.0.1:5001/django-admin/`.
 
 Background jobs and the production server, each in the foreground:
 

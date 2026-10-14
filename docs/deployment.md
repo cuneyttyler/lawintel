@@ -84,7 +84,7 @@ Each request opens a database connection and closes it when it finishes. Do not 
 
 ## Not built
 
-- **Payments.** There is no way to buy a plan. A user's plan is changed by hand in the Django admin (`/admin/` → Users → tier).
+- **Payments.** There is no way to buy a plan. A user's plan is changed by hand in the Django admin (`/django-admin/` → Users → tier).
 - **Object storage.** Uploaded files live on the `media` volume.
 - **Staging environment**, automatic deployment from CI, log shipping, and an uptime monitor.
 - **More than one machine.** The compose file assumes one host; `web` and `worker` share the `media` volume.

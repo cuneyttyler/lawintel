@@ -10,7 +10,8 @@
 		Referrer-Policy strict-origin-when-cross-origin
 	}
 
-	@backend path /api/* /admin/* /static/*
+	# /django-admin is Django's admin; /admin/... is the app's own Admin Paneli.
+	@backend path /api/* /django-admin/* /static/*
 	handle @backend {
 		reverse_proxy web:8000 {
 			# Search progress and chat answers are streamed; do not buffer them.
