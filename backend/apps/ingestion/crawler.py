@@ -380,8 +380,9 @@ def pause_job(job: CrawlJob) -> bool:
 
 
 def resume_job(job: CrawlJob) -> bool:
+    # A person resuming a job has seen its errors; they start over with it.
     resumed = CrawlJob.objects.filter(id=job.id, status=CrawlJob.Status.PAUSED).update(
-        status=CrawlJob.Status.RUNNING, consecutive_failures=0, current_status_note='',
+        status=CrawlJob.Status.RUNNING, consecutive_failures=0, current_status_note='', error_log='',
     )
     if resumed:
         job.refresh_from_db()
@@ -391,7 +392,7 @@ def resume_job(job: CrawlJob) -> bool:
 
 def cancel_job(job: CrawlJob) -> bool:
     return bool(CrawlJob.objects.filter(id=job.id, status__in=CrawlJob.ACTIVE_STATUSES).update(
-        status=CrawlJob.Status.CANCELLED, finished_at=timezone.now(), current_status_note='',
+        status=CrawlJob.Status.CANCELLED, finished_at=timezone.now(), current_status_note='', error_log='',
     ))
 
 

@@ -532,3 +532,15 @@ def test_embedding_task_does_nothing_when_embeddings_are_switched_off(settings, 
     monkeypatch.setattr('apps.search.embeddings.embed_passages', lambda texts: pytest.fail('must not be called'))
     DocumentFactory()
     assert embed_pending_documents() == 0
+
+
+def test_resuming_or_cancelling_clears_the_error_messages(fake, source, monkeypatch):
+    monkeypatch.setattr('apps.ingestion.crawler.start_job', lambda job: None)
+    paused = _job(source, status='paused', error_log='[08:11] 429 Too Many Requests', consecutive_failures=5)
+    assert crawler.resume_job(paused)
+    paused.refresh_from_db()
+    assert (paused.status, paused.error_log, paused.consecutive_failures) == ('running', '', 0)
+
+    assert crawler.cancel_job(paused)
+    paused.refresh_from_db()
+    assert (paused.status, paused.error_log) == ('cancelled', '')
