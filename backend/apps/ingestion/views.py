@@ -103,8 +103,11 @@ class CoverageView(APIView):
             row = stats.get(source.id, {})
             adapter_cls = ADAPTER_REGISTRY.get(source.key)
             jobs = CrawlJob.objects.filter(source=source)
-            active = jobs.filter(status__in=CrawlJob.ACTIVE_STATUSES).first()
-            last_done = jobs.filter(status=CrawlJob.Status.DONE).order_by('-finished_at').first()
+            unfinished = jobs.filter(status__in=CrawlJob.ACTIVE_STATUSES)
+            active = unfinished.filter(kind=CrawlJob.Kind.BACKFILL).first()
+            daily_active = unfinished.filter(kind=CrawlJob.Kind.DAILY).first()
+            last_done = jobs.filter(status=CrawlJob.Status.DONE, kind=CrawlJob.Kind.BACKFILL).order_by('-finished_at').first()
+            last_daily = jobs.filter(status=CrawlJob.Status.DONE, kind=CrawlJob.Kind.DAILY).order_by('-finished_at').first()
             sources.append({
                 'id': source.id,
                 'key': source.key,
@@ -119,7 +122,10 @@ class CoverageView(APIView):
                 'last_document_added': row.get('last_added'),
                 'last_synced_at': source.last_synced_at,
                 'last_completed_crawl': last_done.finished_at if last_done else None,
+                # The unfinished backfill: what blocks starting another.
                 'active_job': str(active.id) if active else None,
+                'daily_job': str(daily_active.id) if daily_active else None,
+                'last_daily_run': last_daily.finished_at if last_daily else None,
                 'failed_jobs': jobs.filter(status=CrawlJob.Status.ERROR).count(),
             })
         return Response({

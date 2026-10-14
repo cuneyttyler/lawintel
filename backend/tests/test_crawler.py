@@ -342,21 +342,97 @@ def test_pause_resume_and_cancel_only_apply_in_the_right_states(fake, source):
 
 # --- the daily run -----------------------------------------------------------
 
-def test_incremental_run_starts_the_right_kind_of_job_per_source(settings, monkeypatch):
+def test_incremental_run_starts_a_daily_job_per_source(settings, monkeypatch):
     settings.CRAWL_INCREMENTAL_LOOKBACK_DAYS = 14
+    settings.CRAWL_DAILY_KNOWN_PAGES = 3
     monkeypatch.setattr('apps.ingestion.crawler.start_job', lambda job: None)
-    busy = SourceFactory(key='tr-danistay')
-    CrawlJob.objects.create(source=busy, mode='seed_keywords', status='paused')
 
     started = start_incremental_crawls()
 
-    assert sorted(started) == ['tr-aym', 'tr-emsal', 'tr-mevzuat', 'tr-yargitay']
+    assert sorted(started) == ['tr-aym', 'tr-danistay', 'tr-emsal', 'tr-mevzuat', 'tr-yargitay']
+    assert set(CrawlJob.objects.values_list('kind', flat=True)) == {'daily'}
     today = timezone.localdate()
     yargitay = CrawlJob.objects.get(source__key='tr-yargitay')
     assert (yargitay.mode, yargitay.date_from, yargitay.date_to) == ('date_range', today - timedelta(days=14), today)
-    assert CrawlJob.objects.get(source__key='tr-aym').mode == 'full'
-    assert CrawlJob.objects.get(source__key='tr-mevzuat').mode == 'full'
-    assert CrawlJob.objects.filter(source=busy).count() == 1  # left alone
+    aym = CrawlJob.objects.get(source__key='tr-aym')
+    assert (aym.mode, aym.known_pages_to_stop) == ('full', 3)   # stops once it has caught up
+
+
+def test_the_weekly_thorough_run_reads_listings_to_the_end(monkeypatch):
+    monkeypatch.setattr('apps.ingestion.crawler.start_job', lambda job: None)
+    start_incremental_crawls(thorough=True)
+    assert CrawlJob.objects.get(source__key='tr-mevzuat').known_pages_to_stop == 0
+
+
+def test_a_running_backfill_does_not_hold_up_the_daily_job(monkeypatch):
+    """The point of having two kinds: a backfill can take weeks."""
+    monkeypatch.setattr('apps.ingestion.crawler.start_job', lambda job: None)
+    yargitay = SourceFactory(key='tr-yargitay')
+    CrawlJob.objects.create(source=yargitay, kind='backfill', mode='date_range', status='running')
+
+    assert 'tr-yargitay' in start_incremental_crawls()
+    assert CrawlJob.objects.filter(source=yargitay, kind='daily').count() == 1
+
+
+def test_an_unfinished_daily_job_is_not_doubled(monkeypatch):
+    monkeypatch.setattr('apps.ingestion.crawler.start_job', lambda job: None)
+    danistay = SourceFactory(key='tr-danistay')
+    CrawlJob.objects.create(source=danistay, kind='daily', mode='date_range', status='paused')
+
+    assert 'tr-danistay' not in start_incremental_crawls()
+    assert CrawlJob.objects.filter(source=danistay, kind='daily').count() == 1
+
+
+def test_known_pages_to_stop_waits_for_a_run_of_pages_with_nothing_new(fake, source):
+    for i in 'abcdefgh':
+        DocumentFactory(source=source, external_id=i)
+    fake.pages = {
+        ('all', '', 0): (['a', 'b'], True),      # known
+        ('all', '', 1): (['new1', 'c'], True),   # something new: the count starts again
+        ('all', '', 2): (['d', 'e'], True),      # known
+        ('all', '', 3): (['f', 'g'], True),      # known
+        ('all', '', 4): (['h'], True),           # known: third in a row, stop
+        ('all', '', 5): (['new2'], False),       # never reached
+    }
+
+    job = _run(_job(source, known_pages_to_stop=3))
+
+    assert job.status == 'done'
+    assert [page for _, _, page in fake.listed] == [0, 1, 2, 3, 4]
+    assert job.documents_created == 1
+
+
+# --- one pace per site -----------------------------------------------------------
+
+@pytest.fixture
+def counting_cache(settings):
+    from django.core.cache import cache
+
+    settings.CACHES = {'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}}
+    cache.clear()
+    yield cache
+    cache.clear()
+
+
+def test_requests_to_one_site_wait_for_each_other_whoever_makes_them(counting_cache, monkeypatch):
+    slept = []
+    monkeypatch.setattr('apps.ingestion.crawler.time.sleep', lambda seconds: slept.append(seconds))
+    yargitay, danistay = SourceFactory(key='tr-yargitay'), SourceFactory(key='tr-danistay')
+
+    crawler._pace(yargitay)
+    assert slept == []                 # the first request goes at once
+    crawler._pace(danistay)
+    assert slept == []                 # another site is not held up
+    crawler._pace(yargitay)            # a second request to the same site, from any job, waits
+    assert slept and all(s == 0.25 for s in slept)
+
+
+def test_both_kinds_of_job_go_through_the_pace(fake, source, monkeypatch):
+    paced = []
+    monkeypatch.setattr('apps.ingestion.crawler._pace', lambda src: paced.append(src.key))
+    fake.pages = {('all', '', 0): (['a', 'b'], False)}
+    _run(_job(source, kind='daily'))
+    assert paced == [source.key] * 3   # one listing page and two documents
 
 
 # --- embeddings --------------------------------------------------------------

@@ -175,7 +175,8 @@ onUnmounted(() => {
             <th class="px-3 py-2 text-right">Belge</th>
             <th class="px-3 py-2">Karar tarihleri</th>
             <th class="px-3 py-2 text-right">Daire</th>
-            <th class="px-3 py-2">Son tamamlanan tarama</th>
+            <th class="px-3 py-2">Son günlük güncelleme</th>
+            <th class="px-3 py-2">Son arşiv taraması</th>
             <th class="px-3 py-2 text-right">Hatalı</th>
           </tr>
         </thead>
@@ -183,7 +184,8 @@ onUnmounted(() => {
           <tr v-for="s in coverage?.sources ?? []" :key="s.key" class="border-t" style="border-color: var(--color-border)">
             <td class="px-3 py-2">
               {{ s.name }}
-              <span v-if="s.active_job" class="ml-1 text-xs" style="color: var(--color-primary)">● taranıyor</span>
+              <span v-if="s.active_job" class="ml-1 text-xs" style="color: var(--color-primary)">● arşiv taranıyor</span>
+              <span v-if="s.daily_job" class="ml-1 text-xs" style="color: var(--color-accent)">● güncelleniyor</span>
             </td>
             <td class="px-3 py-2 text-right tabular-nums">{{ number(s.documents) }}</td>
             <td class="px-3 py-2">
@@ -191,6 +193,7 @@ onUnmounted(() => {
               <template v-else>—</template>
             </td>
             <td class="px-3 py-2 text-right tabular-nums">{{ s.chambers || '—' }}</td>
+            <td class="px-3 py-2">{{ formatDate(s.last_daily_run) }}</td>
             <td class="px-3 py-2">{{ formatDate(s.last_completed_crawl) }}</td>
             <td class="px-3 py-2 text-right tabular-nums">{{ s.failed_jobs || '—' }}</td>
           </tr>
@@ -201,8 +204,10 @@ onUnmounted(() => {
     <h2 class="mb-1 text-lg font-semibold">Yeni Tarama Başlat</h2>
     <p class="mb-4 text-sm" style="color: var(--color-text-muted)">
       Yargıtay, Danıştay ve bölge adliye mahkemeleri tarih aralığıyla eksiksiz taranabilir; Anayasa Mahkemesi ve
-      mevzuat tam liste olarak taranır. Dizinde zaten olan belgeler atlanır. Her kaynak için aynı anda tek tarama
-      çalışır; her kaynak ayrıca her gece kendiliğinden güncellenir.
+      mevzuat tam liste olarak taranır. Dizinde zaten olan belgeler atlanır. Buradan başlatılan bir arşiv taraması
+      bitince durur; her kaynak için aynı anda tek arşiv taraması çalışır. Günlük güncelleme bundan bağımsızdır:
+      her kaynak her gün 03:00 ve 15:00'te yeni yayımlananlar için kendiliğinden taranır, arşiv taraması sürerken de.
+      İkisi aynı siteye birlikte yüklenmez; istekleri sırayla gider.
     </p>
 
     <form class="mb-8 space-y-3 rounded-lg border p-4" style="border-color: var(--color-border)" @submit.prevent="startCrawl">
@@ -306,7 +311,7 @@ onUnmounted(() => {
         {{ starting ? 'Başlatılıyor…' : 'Taramayı Başlat' }}
       </button>
       <p v-if="selected?.active_job" class="text-xs" style="color: var(--color-text-muted)">
-        Bu kaynak için bitmemiş bir tarama var; yenisini başlatmadan önce onu bitirin veya iptal edin.
+        Bu kaynak için bitmemiş bir arşiv taraması var; yenisini başlatmadan önce onu bitirin veya iptal edin.
       </p>
       <p v-if="startError" class="text-xs" style="color: #b3261e">{{ startError }}</p>
     </form>
@@ -321,6 +326,12 @@ onUnmounted(() => {
       >
         <div class="flex flex-wrap items-center gap-2">
           <span class="font-medium">{{ job.source_name }}</span>
+          <span
+            class="rounded-full border px-2 py-0.5 text-xs"
+            :style="`border-color: var(--color-border); color: ${job.kind === 'daily' ? 'var(--color-accent)' : 'var(--color-text-muted)'}`"
+          >
+            {{ job.kind === 'daily' ? 'Günlük güncelleme' : 'Arşiv taraması' }}
+          </span>
           <span style="color: var(--color-text-muted)">({{ modeSummary(job) }})</span>
           <span class="rounded-full px-2 py-0.5 text-xs font-medium" :style="`color: ${statusColor(job.status)}`">
             {{ STATUS_LABELS[job.status] }}

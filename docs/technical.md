@@ -150,7 +150,9 @@ The consequence: **Yargıtay, Danıştay and the regional courts can be crawled 
 - Because nothing is held in memory between pages, a crawl survives a worker restart, can be paused and resumed, and re-running a page is harmless.
 - A listing failure raises `SourceUnavailable`; the step is retried after 60, 120, 240, 480 seconds, and the fifth failure in a row pauses the job.
 - One unfinished job per source is allowed. That, plus a one-second pause between pages and 0.4 seconds between document fetches (both overridable per source in `Source.config`), is the rate limit.
-- Celery Beat starts `start_incremental_crawls` at 03:00 every day: date-listable sources re-read the last 14 days, the others re-read their listing and fetch only what is new.
+- **Two kinds of job.** A *backfill* is started by a person and walks back through a source's history until it reaches its start date, then ends. A *daily* job is started by Celery Beat at 03:00 and 15:00 (`start_incremental_crawls`): date-listable sources re-read the last 14 days; AYM and mevzuat.gov.tr read their listing until three pages in a row bring nothing new, and on Sunday night read it to the end. A source may have one unfinished job of each kind, so new decisions keep arriving during a backfill that takes weeks.
+- **One pace per site.** Every request to a site, from either kind of job and any worker, first takes a one-second slot in the shared cache (`crawler._pace`; `crawl_min_interval_seconds` in `Source.config` overrides it). Two jobs on one site take turns rather than doubling the load.
+- The operations digest warns when a source has had no finished daily run for 36 hours.
 
 ### Embeddings
 

@@ -44,7 +44,7 @@ class CrawlJobAdmin(admin.ModelAdmin):
         if request.method == 'POST':
             source = Source.objects.filter(key=request.POST.get('source'), is_active=True).first()
             adapter_cls = ADAPTER_REGISTRY.get(source.key) if source is not None else None
-            if adapter_cls is not None and not crawler.has_active_job(source):
+            if adapter_cls is not None and not crawler.has_active_job(source, CrawlJob.Kind.BACKFILL):
                 mode = crawler.default_mode_for(adapter_cls)
                 raw_keywords = request.POST.get('seed_keywords', '').strip()
                 keywords = [k.strip() for k in raw_keywords.split(',') if k.strip()]

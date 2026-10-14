@@ -61,7 +61,7 @@ test('start, pause, resume and cancel a crawl', async ({ page }) => {
 
   // The source is now busy: a second crawl cannot be started for it.
   await expect(page.getByRole('button', { name: 'Taramayı Başlat' })).toBeDisabled()
-  await expect(page.getByText(/bitmemiş bir tarama var/)).toBeVisible()
+  await expect(page.getByText(/bitmemiş bir arşiv taraması var/)).toBeVisible()
 
   await job.getByRole('button', { name: 'Duraklat' }).click()
   await expect(job).toContainText('Duraklatıldı')

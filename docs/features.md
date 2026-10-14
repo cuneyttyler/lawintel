@@ -215,12 +215,12 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
   - full list (Anayasa Mahkemesi, mevzuat.gov.tr);
   - keyword crawl (all except Anayasa Mahkemesi): keyword textarea and a per-keyword page cap of 1–300; blank uses the default list.
 - Page size (1–100) and an option to re-download documents already in the index. Without it, stored documents are skipped.
-- **One unfinished crawl per source.** While one is pending, running or paused, the start button is disabled for that source.
+- **Archive crawl and daily update.** A crawl started here is an archive crawl (backfill): it ends when it has covered what was asked. One may be unfinished per source; while it is, the start button is disabled for that source. Separately, every source is updated automatically at 03:00 and 15:00 for newly published documents, also while an archive crawl runs; the two take turns on each site rather than doubling the request rate. The coverage table shows the last daily update and the last archive crawl per source, and the job history labels each job with its kind.
 - **Validation messages**: missing or reversed dates, and an end date in the future.
 - **Job history**: status, units done out of total, progress note, counts (new, already present, updated, failed), who started it or "otomatik", and the error log. Refreshes every 4 seconds while a job is pending or running.
 - **Pause, resume and cancel** on each unfinished job. Cancel asks for confirmation. A resumed crawl continues from the page it stopped at.
 - **Missed searches**: in keyword mode, a link adds the queries users searched for and did not find to the keyword box. Starting the crawl removes them from that list.
-- **Automatic behaviour**: a crawl pauses itself after five listing failures in a row, and every source is re-crawled nightly at 03:00 when the scheduler is running.
+- **Automatic behaviour**: a crawl pauses itself after five listing failures in a row. Daily updates need the scheduler (`make beat`, or the `beat` container in production).
 
 ### LLM Ayarları tab (`/admin/llm`)
 

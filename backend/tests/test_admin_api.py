@@ -311,3 +311,20 @@ def test_models_endpoint_surfaces_the_providers_error(staff_client, monkeypatch)
     response = staff_client.get(f'{AI}models/', {'provider': 'anthropic', 'api_key': 'bad'})
     assert response.status_code == 400
     assert 'invalid x-api-key' in response.json()['detail']
+
+
+def test_a_backfill_can_start_while_the_daily_job_runs_but_not_beside_another_backfill(staff_client, monkeypatch):
+    from apps.ingestion.models import CrawlJob
+
+    monkeypatch.setattr('apps.ingestion.crawler.start_job', lambda job: None)
+    source = SourceFactory(key='tr-aym', name='Anayasa Mahkemesi')
+    CrawlJob.objects.create(source=source, kind='daily', mode='full', status='running')
+
+    first = staff_client.post(JOBS, {'source': source.id}, format='json')
+    assert first.status_code == 201 and first.json()['kind'] == 'backfill'
+
+    second = staff_client.post(JOBS, {'source': source.id}, format='json')
+    assert second.status_code == 400 and 'arşiv taraması' in second.json()['source'][0]
+
+    coverage = next(s for s in staff_client.get(COVERAGE).json()['sources'] if s['key'] == 'tr-aym')
+    assert coverage['active_job'] == first.json()['id'] and coverage['daily_job']

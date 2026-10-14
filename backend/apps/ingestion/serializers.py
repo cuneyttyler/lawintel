@@ -16,7 +16,7 @@ class CrawlJobSerializer(serializers.ModelSerializer):
     class Meta:
         model = CrawlJob
         fields = [
-            'id', 'source', 'source_key', 'source_name', 'mode', 'seed_keywords',
+            'id', 'source', 'source_key', 'source_name', 'kind', 'mode', 'seed_keywords',
             'max_pages', 'page_size', 'date_from', 'date_to', 'stop_at_known', 'refresh_existing',
             'status', 'started_at', 'finished_at', 'progress',
             'queries_processed', 'documents_created', 'documents_updated', 'documents_skipped',
@@ -82,11 +82,10 @@ class CrawlJobCreateSerializer(serializers.ModelSerializer):
         if mode != CrawlJob.Mode.SEED_KEYWORDS:
             attrs['seed_keywords'] = []
 
-        # One job per source at a time: this is the rate limit. Two jobs
-        # against the same site would double the request rate we promised
-        # ourselves to keep.
-        if crawler.has_active_job(source):
+        # A job started by hand is a backfill, and a source has one at a
+        # time. The daily job is the scheduler's and runs alongside it.
+        if crawler.has_active_job(source, CrawlJob.Kind.BACKFILL):
             raise serializers.ValidationError(
-                {'source': ['Bu kaynak için zaten bekleyen, çalışan veya duraklatılmış bir tarama var.']},
+                {'source': ['Bu kaynak için zaten bekleyen, çalışan veya duraklatılmış bir arşiv taraması var.']},
             )
         return attrs

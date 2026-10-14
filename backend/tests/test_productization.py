@@ -587,6 +587,19 @@ def test_readiness_checks_the_database(api_client, monkeypatch):
     assert api_client.get('/api/v1/health/').status_code == 200   # liveness is a separate question
 
 
+def _daily_runs_on_time():
+    """A finished daily run ten hours ago for every source with a crawler."""
+    from datetime import timedelta
+
+    from apps.ingestion.models import CrawlJob
+    from apps.jurisdictions.models import Source
+    from apps.search.adapters import ADAPTER_REGISTRY
+
+    for source in Source.objects.filter(key__in=ADAPTER_REGISTRY):
+        CrawlJob.objects.create(source=source, kind='daily', mode='full', status='done',
+                                finished_at=timezone.now() - timedelta(hours=10))
+
+
 def test_operations_digest_lists_what_needs_attention(user, settings):
     from datetime import timedelta
 
@@ -599,6 +612,7 @@ def test_operations_digest_lists_what_needs_attention(user, settings):
     settings.ADMINS = ['ops@example.com']
     settings.EMBEDDINGS_ENABLED = True
     now = timezone.now()
+    _daily_runs_on_time()   # see the next test for when they are not
 
     assert send_operations_digest() == 0 and mail.outbox == []     # nothing wrong: no e-mail
 
@@ -729,3 +743,27 @@ def test_a_request_that_cannot_reach_the_database_is_told_to_retry(auth_client, 
     monkeypatch.setattr('apps.accounts.views.plans.usage_summary', busy)
     response = auth_client.get(f'{AUTH}usage/')
     assert response.status_code == 503 and response.json()['code'] == 'busy' and response['Retry-After'] == '5'
+
+
+def test_operations_digest_warns_when_a_daily_crawl_has_not_finished_for_too_long(settings):
+    from datetime import timedelta
+
+    from apps.api.tasks import operations_problems
+    from apps.ingestion.models import CrawlJob
+
+    from .factories import SourceFactory
+
+    settings.CRAWL_DAILY_STALE_HOURS = 36
+    now = timezone.now()
+    _daily_runs_on_time()
+    stale, never = (SourceFactory(key=k, name=n) for k, n in [('tr-danistay', 'Danıştay'), ('tr-aym', 'Anayasa Mahkemesi')])
+    CrawlJob.objects.filter(source__in=[stale, never]).delete()
+    CrawlJob.objects.create(source=stale, kind='daily', mode='date_range', status='done', finished_at=now - timedelta(hours=50))
+    # A finished backfill is not a daily run.
+    CrawlJob.objects.create(source=never, kind='backfill', mode='full', status='done', finished_at=now)
+
+    lines = [line for line in operations_problems(now - timedelta(days=1)) if 'Günlük güncelleme' in line]
+
+    assert len(lines) == 2
+    assert 'Anayasa Mahkemesi (son: hiç)' in lines[0]
+    assert 'Danıştay (son: ' in lines[1] and 'hiç' not in lines[1]

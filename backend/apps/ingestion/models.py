@@ -7,10 +7,20 @@ from apps.jurisdictions.models import Source
 
 
 class CrawlJob(models.Model):
-    """One bulk-ingestion run against a single Source (product.md §14.1),
-    triggered from the admin crawler page (apps/ingestion/admin.py). Runs in
-    a background thread, not a task queue — acceptable at the data volume
-    this product needs before a real queue becomes worth the infra cost."""
+    """One ingestion run against a single Source, walked one listing page
+    per Celery task (apps.ingestion.crawler).
+
+    Two kinds run side by side. A backfill is started by a person and walks
+    back through a source's history until it reaches its start date; it
+    ends. A daily job is started by the scheduler and picks up what was
+    published recently; there is always another one. A source may have one
+    unfinished job of each kind at once, so new decisions keep arriving
+    while a long backfill runs. Both share one request rate per site
+    (crawler._pace), so running both never doubles the load on a court."""
+
+    class Kind(models.TextChoices):
+        BACKFILL = 'backfill', 'Arşiv taraması'
+        DAILY = 'daily', 'Günlük güncelleme'
 
     class Mode(models.TextChoices):
         FULL = 'full', 'Tam liste'
@@ -25,11 +35,13 @@ class CrawlJob(models.Model):
         CANCELLED = 'cancelled', 'İptal edildi'
         ERROR = 'error', 'Hata'
 
-    # A job in one of these still owns its source: no second job may start.
+    # A job in one of these still holds its slot: no second job of the
+    # same kind may start for that source.
     ACTIVE_STATUSES = (Status.PENDING, Status.RUNNING, Status.PAUSED)
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     source = models.ForeignKey(Source, on_delete=models.CASCADE, related_name='crawl_jobs')
+    kind = models.CharField(max_length=10, choices=Kind.choices, default=Kind.BACKFILL)
     mode = models.CharField(max_length=20, choices=Mode.choices)
     seed_keywords = models.JSONField(default=list, blank=True)
     max_pages = models.PositiveIntegerField(default=5)
@@ -41,6 +53,11 @@ class CrawlJob(models.Model):
     # newest-first listings this turns a full crawl into a cheap "catch up
     # since last time" run.
     stop_at_known = models.BooleanField(default=False)
+    # The gentler form, used by daily runs over listings with no dates:
+    # finish a unit after this many pages in a row with nothing new (0 =
+    # off). One page of known documents can be a fluke of ordering; three
+    # in a row means we have caught up.
+    known_pages_to_stop = models.PositiveSmallIntegerField(default=0)
     # Re-fetch documents that are already in the index instead of skipping.
     refresh_existing = models.BooleanField(default=False)
     # Where the crawl is: index into the job's unit list, and the page

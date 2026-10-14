@@ -19,6 +19,7 @@ def operations_problems(since) -> list[str]:
     each. Empty when nothing did."""
     from apps.documents.models import Document
     from apps.ingestion.models import CrawlJob
+    from apps.jurisdictions.models import Source
     from apps.rag.models import CitationReport
     from apps.uyap.models import UyapBridgeDevice
 
@@ -32,6 +33,19 @@ def operations_problems(since) -> list[str]:
     stuck = CrawlJob.objects.filter(status=CrawlJob.Status.PAUSED, created_at__lt=since).select_related('source')
     for job in stuck:
         lines.append(f'Tarama bir günden uzun süredir duraklatılmış: {job.source.name} ({job.id})')
+
+    # The daily crawl is what keeps the index current; one that has not
+    # finished for a day and a half means the scheduler or a site is down.
+    from apps.search.adapters import ADAPTER_REGISTRY
+
+    stale_before = timezone.now() - timedelta(hours=settings.CRAWL_DAILY_STALE_HOURS)
+    for source in Source.objects.filter(is_active=True, key__in=ADAPTER_REGISTRY).order_by('key'):
+        last = (CrawlJob.objects.filter(source=source, kind=CrawlJob.Kind.DAILY, status=CrawlJob.Status.DONE)
+                .order_by('-finished_at').values_list('finished_at', flat=True).first())
+        if last is None or last < stale_before:
+            when = f'{last:%d.%m.%Y %H:%M}' if last else 'hiç'
+            lines.append(f'Günlük güncelleme {settings.CRAWL_DAILY_STALE_HOURS} saattir tamamlanmadı: '
+                         f'{source.name} (son: {when})')
 
     sync_errors = UyapBridgeDevice.objects.filter(revoked_at__isnull=True, last_error_at__gte=since).exclude(last_error='')
     if sync_errors.exists():

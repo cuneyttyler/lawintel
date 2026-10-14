@@ -122,10 +122,21 @@ CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 from celery.schedules import crontab  # noqa: E402
 
 CELERY_BEAT_SCHEDULE = {
-    # 03:00 Istanbul time, when the court sites are quietest.
-    'incremental-crawls': {
+    # The daily crawl, twice a day: 03:00, when the court sites are
+    # quietest, and 15:00 for what was published in the morning. On Sunday
+    # night it reads listings to the end (see crawler.start_daily_job).
+    'daily-crawl-night': {
         'task': 'apps.ingestion.tasks.start_incremental_crawls',
-        'schedule': crontab(hour=3, minute=0),
+        'schedule': crontab(hour=3, minute=0, day_of_week='1-6'),
+    },
+    'daily-crawl-night-thorough': {
+        'task': 'apps.ingestion.tasks.start_incremental_crawls',
+        'schedule': crontab(hour=3, minute=0, day_of_week=0),
+        'kwargs': {'thorough': True},
+    },
+    'daily-crawl-afternoon': {
+        'task': 'apps.ingestion.tasks.start_incremental_crawls',
+        'schedule': crontab(hour=15, minute=0),
     },
     'embed-pending-documents': {
         'task': 'apps.search.tasks.embed_pending_documents',
@@ -146,6 +157,12 @@ CELERY_BEAT_SCHEDULE = {
 # How far back the daily crawl re-reads sources that list by date. Courts
 # publish decisions with a delay, so this is deliberately more than a day.
 CRAWL_INCREMENTAL_LOOKBACK_DAYS = int(os.environ.get('CRAWL_INCREMENTAL_LOOKBACK_DAYS', '14'))
+# For sources with no date listing: the daily run stops after this many
+# listing pages in a row with nothing new.
+CRAWL_DAILY_KNOWN_PAGES = int(os.environ.get('CRAWL_DAILY_KNOWN_PAGES', '3'))
+# The operations digest warns when a source has had no finished daily run
+# for this long (two runs a day, so 36 hours is three missed runs).
+CRAWL_DAILY_STALE_HOURS = int(os.environ.get('CRAWL_DAILY_STALE_HOURS', '36'))
 
 AUTH_USER_MODEL = 'accounts.User'
 

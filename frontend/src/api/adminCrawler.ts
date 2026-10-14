@@ -8,6 +8,8 @@ export interface CrawlJob {
   source: number
   source_key: string
   source_name: string
+  /** backfill: started by a person, walks back through history and ends. daily: the scheduler's, twice a day. */
+  kind: 'backfill' | 'daily'
   mode: CrawlMode
   seed_keywords: string[]
   max_pages: number
@@ -46,7 +48,11 @@ export interface SourceCoverage {
   last_document_added: string | null
   last_synced_at: string | null
   last_completed_crawl: string | null
+  /** The unfinished backfill, if any: it blocks starting another one. */
   active_job: string | null
+  /** The unfinished daily job, if any. */
+  daily_job: string | null
+  last_daily_run: string | null
   failed_jobs: number
 }
 

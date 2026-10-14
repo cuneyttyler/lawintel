@@ -17,6 +17,7 @@ import time
 import traceback
 from datetime import timedelta
 
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
@@ -44,10 +45,14 @@ MAX_CONSECUTIVE_FAILURES = 5
 _BACKOFF_BASE_SECONDS = 60
 _BACKOFF_CAP_SECONDS = 900
 
-# Pause between listing pages, and between document fetches within a page.
-# Overridable per source through Source.config, e.g. {"crawl_delay_seconds": 2}.
+# Pause between listing pages of one job. Overridable per source through
+# Source.config, e.g. {"crawl_delay_seconds": 2}.
 DEFAULT_STEP_DELAY_SECONDS = 1.0
-DEFAULT_FETCH_DELAY_SECONDS = 0.4
+# The least time between any two requests to one site, whichever job and
+# whichever worker makes them (see _pace). Whole seconds: the cache's
+# expiry is. Overridable per source: {"crawl_min_interval_seconds": 2}.
+DEFAULT_MIN_INTERVAL_SECONDS = 1
+_PACE_MAX_WAIT_SECONDS = 120
 
 
 class CrawlConfigError(ValueError):
@@ -104,6 +109,23 @@ def describe_unit(unit: CrawlUnit) -> str:
 
 def new_run_token() -> str:
     return secrets.token_hex(8)
+
+
+def _pace(source: Source) -> None:
+    """Waits until this site may be asked again. A slot is a cache key that
+    lives for the minimum interval; whoever creates it may make one request.
+    With the cache shared (Redis in production), a backfill and a daily job
+    on the same source, on different workers, take turns instead of adding
+    their rates together."""
+    interval = max(1, int(round(float((source.config or {}).get('crawl_min_interval_seconds',
+                                                                  DEFAULT_MIN_INTERVAL_SECONDS)))))
+    key = f'crawl-pace:{source.key}'
+    waited = 0.0
+    while not cache.add(key, 1, timeout=interval):
+        if waited >= _PACE_MAX_WAIT_SECONDS:
+            break   # a slot cannot outlive its expiry; this only guards against a broken cache
+        time.sleep(0.25)
+        waited += 0.25
 
 
 def _persist(source: Source, raw: RawDocument, stub: LiveResult, existing: Document | None) -> None:
@@ -163,6 +185,7 @@ def run_step(job_id, token: str) -> float | None:
     CrawlJob.objects.filter(id=job.id).update(current_status_note=note[:255])
 
     try:
+        _pace(job.source)
         listing = adapter.list_page(unit, page, job.page_size)
     except SourceUnavailable as exc:
         return _listing_failed(job, str(exc))
@@ -171,7 +194,6 @@ def run_step(job_id, token: str) -> float | None:
         return None
 
     config = job.source.config or {}
-    fetch_delay = float(config.get('crawl_fetch_delay_seconds', DEFAULT_FETCH_DELAY_SECONDS))
     created = updated = skipped = failed = 0
     existing_by_id = {
         doc.external_id: doc
@@ -184,11 +206,11 @@ def run_step(job_id, token: str) -> float | None:
             continue
         raw = stub.document
         if raw is None:
+            _pace(job.source)
             try:
                 raw = adapter.fetch_document(stub.external_id, metadata=stub.metadata)
             except Exception:
                 raw = None
-            time.sleep(fetch_delay)
         if raw is None or not raw.full_text.strip():
             failed += 1
             continue
@@ -198,13 +220,15 @@ def run_step(job_id, token: str) -> float | None:
         else:
             updated += 1
 
+    known_streak = 0 if created else int(job.cursor.get('known_streak', 0)) + 1
     unit_done = (
         not listing.has_more
         or (job.mode == CrawlJob.Mode.SEED_KEYWORDS and page + 1 >= job.max_pages)
         or (job.stop_at_known and created == 0)
+        or (job.known_pages_to_stop and known_streak >= job.known_pages_to_stop)
     )
-    cursor = {'token': token, 'unit': unit_index + 1, 'page': 0} if unit_done else \
-             {'token': token, 'unit': unit_index, 'page': page + 1}
+    cursor = {'token': token, 'unit': unit_index + 1, 'page': 0, 'known_streak': 0} if unit_done else \
+             {'token': token, 'unit': unit_index, 'page': page + 1, 'known_streak': known_streak}
 
     # Counters and cursor only, and only if this chain still owns the job:
     # a pause, cancel or resume that arrived while the page was being
@@ -291,5 +315,34 @@ def cancel_job(job: CrawlJob) -> bool:
     ))
 
 
-def has_active_job(source: Source) -> bool:
-    return CrawlJob.objects.filter(source=source, status__in=CrawlJob.ACTIVE_STATUSES).exists()
+def has_active_job(source: Source, kind: str = CrawlJob.Kind.BACKFILL) -> bool:
+    return CrawlJob.objects.filter(source=source, kind=kind, status__in=CrawlJob.ACTIVE_STATUSES).exists()
+
+
+def start_daily_job(source: Source, adapter_cls, *, thorough: bool = False) -> CrawlJob | None:
+    """Starts the source's daily job, unless its previous one is still
+    unfinished. A backfill running on the same source does not matter.
+
+    Date-listable sources re-read the last CRAWL_INCREMENTAL_LOOKBACK_DAYS
+    days: courts publish late, and documents already stored cost one
+    listing row each, not a fetch. The others read their listing until
+    CRAWL_DAILY_KNOWN_PAGES pages in a row bring nothing new, which assumes
+    the newest come first; `thorough` reads the whole listing instead, once
+    a week, so anything that ordering hides is still found."""
+    from django.conf import settings
+
+    if has_active_job(source, CrawlJob.Kind.DAILY):
+        return None
+    today = timezone.localdate()
+    if 'day' in adapter_cls.crawl_unit_kinds:
+        job = CrawlJob.objects.create(
+            source=source, kind=CrawlJob.Kind.DAILY, mode=CrawlJob.Mode.DATE_RANGE, page_size=100,
+            date_from=today - timedelta(days=settings.CRAWL_INCREMENTAL_LOOKBACK_DAYS), date_to=today,
+        )
+    else:
+        job = CrawlJob.objects.create(
+            source=source, kind=CrawlJob.Kind.DAILY, mode=CrawlJob.Mode.FULL, page_size=100,
+            known_pages_to_stop=0 if thorough else settings.CRAWL_DAILY_KNOWN_PAGES,
+        )
+    start_job(job)
+    return job
