@@ -2,7 +2,15 @@
 
 How to run Hukuk Asistanı as a public service on one machine. Everything here is in [deploy/](../deploy/).
 
-**Status: written, not yet run in production.** The images and the stack are built and started by the `deployment` job in CI, and the restore procedure was run against the development database (155 documents; counts matched). No real host, domain, mail provider or TLS certificate has been used yet.
+**Status: running, pre-launch.** Deployed on 2026-10-14 to a Hetzner Cloud CX33 (4 vCPU, 8 GB, Nuremberg) at `https://2-28-206-199.sslip.io`, a temporary address that needs no DNS and gets a real certificate. Mail is written to the container log (`EMAIL_BACKEND=…console.EmailBackend`) and e-mail verification is not required, until a mail provider is chosen. Nightly backups run from cron on the server; a backup and a restore into a scratch database were run there once. Backups are not yet copied off the machine.
+
+To update the running server from a developer machine (the deploy key is `~/.ssh/lawintel_hetzner`):
+
+```
+git archive --format=tar HEAD | ssh -i ~/.ssh/lawintel_hetzner root@2.28.206.199   "tar -x -C /srv/lawintel && cd /srv/lawintel/deploy && docker compose up -d --build"
+```
+
+Moving to a real domain: point its A record at the server, set `SITE_ADDRESS` in `/srv/lawintel/deploy/.env`, and run `docker compose up -d`.
 
 ## What runs
 
