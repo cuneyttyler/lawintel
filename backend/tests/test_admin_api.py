@@ -328,3 +328,31 @@ def test_a_backfill_can_start_while_the_daily_job_runs_but_not_beside_another_ba
 
     coverage = next(s for s in staff_client.get(COVERAGE).json()['sources'] if s['key'] == 'tr-aym')
     assert coverage['active_job'] == first.json()['id'] and coverage['daily_job']
+
+
+def test_the_daily_update_can_be_run_now_but_not_twice_at_once(staff_client, auth_client, monkeypatch):
+    from apps.ingestion.models import CrawlJob
+
+    monkeypatch.setattr('apps.ingestion.crawler.start_job', lambda job: None)
+    source = SourceFactory(key='tr-danistay', name='Danıştay')
+    CrawlJob.objects.create(source=source, kind='backfill', mode='date_range', status='running')   # does not matter
+
+    first = staff_client.post(f'{JOBS}run_daily/', {'source': source.id}, format='json')
+    assert first.status_code == 201
+    assert (first.json()['kind'], first.json()['mode']) == ('daily', 'date_range')
+    assert first.json()['requested_by_email']   # started by hand: the history says by whom
+    assert staff_client.post(f'{JOBS}run_daily/', {'source': source.id}, format='json').status_code == 409
+    assert auth_client.post(f'{JOBS}run_daily/', {'source': source.id}, format='json').status_code == 403
+
+    body = staff_client.get(COVERAGE).json()
+    assert body['daily']['lookback_days'] == 14 and body['daily']['times'] == ['03:00', '15:00']
+    danistay = next(s for s in body['sources'] if s['key'] == 'tr-danistay')
+    assert danistay['daily_by_date'] is True and danistay['latest_daily']['status'] == 'pending'
+    aym = next(s for s in body['sources'] if s['key'] == 'tr-aym')
+    assert aym['daily_by_date'] is False and aym['latest_daily'] is None
+
+
+def test_crawl_steps_go_to_their_own_queue():
+    from django.conf import settings
+
+    assert settings.CELERY_TASK_ROUTES['apps.ingestion.tasks.crawl_step'] == {'queue': 'crawl'}

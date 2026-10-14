@@ -18,7 +18,8 @@ Moving to a real domain: point its A record at the server, set `SITE_ADDRESS` in
 |---|---|
 | `site` | Caddy. Serves the built frontend, obtains and renews the TLS certificate, and passes `/api`, `/admin` and `/static` to `web`. |
 | `web` | The API (Django under uvicorn). Applies database migrations when it starts. |
-| `worker` | Celery worker: crawls, embeddings. |
+| `worker` | Celery worker for the default queue: embeddings, reminders, the digest, starting the daily runs. |
+| `crawler` | Celery worker for crawl steps only, with 8 slots (`CRAWL_CONCURRENCY`): a step mostly waits on a court's site, so it needs many cheap slots. |
 | `beat` | Celery scheduler: nightly crawls (03:00), the operations digest (07:30), deadline reminders (08:00), the embedding backlog (every 2 minutes). Run exactly one. |
 | `postgres` | PostgreSQL 16 with pgvector. |
 | `redis` | Task queue and the cache that holds the rate-limit counters. |

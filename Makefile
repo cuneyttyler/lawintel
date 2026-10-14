@@ -113,7 +113,7 @@ dev: stop
 	@echo "Starting backend (:$(BACKEND_PORT)) and frontend (:$(FRONTEND_PORT)) in the background..."
 	@(cd backend && $(HF_CACHE_ENV) ./venv/Scripts/python.exe manage.py runserver $(BACKEND_PORT) > ../backend.dev.log 2>&1 &)
 	@(cd frontend && npm run dev > ../frontend.dev.log 2>&1 &)
-	@(cd backend && $(HF_CACHE_ENV) ./venv/Scripts/python.exe -m celery -A config worker --pool=solo --loglevel=info > ../worker.dev.log 2>&1 &)
+	@(cd backend && $(HF_CACHE_ENV) ./venv/Scripts/python.exe -m celery -A config worker -Q celery,crawl --pool=solo --loglevel=info > ../worker.dev.log 2>&1 &)
 	@sleep 4
 	@echo "Backend:  http://127.0.0.1:$(BACKEND_PORT)   (log: backend.dev.log)"
 	@echo "Frontend: http://localhost:$(FRONTEND_PORT)   (log: frontend.dev.log)"
@@ -130,7 +130,7 @@ serve:
 	cd backend && DJANGO_SETTINGS_MODULE=config.settings.development $(HF_CACHE_ENV) ./venv/Scripts/python.exe -m uvicorn config.asgi:application --port $(BACKEND_PORT)
 
 worker:
-	cd backend && $(HF_CACHE_ENV) ./venv/Scripts/python.exe -m celery -A config worker --pool=solo --loglevel=info
+	cd backend && $(HF_CACHE_ENV) ./venv/Scripts/python.exe -m celery -A config worker -Q celery,crawl --pool=solo --loglevel=info
 
 beat:
 	cd backend && ./venv/Scripts/python.exe -m celery -A config beat --loglevel=info

@@ -15,7 +15,7 @@ const seedKeywords = ref('')
 const maxPages = ref(5)
 const pageSize = ref(100)
 const dateFrom = ref('')
-const dateTo = ref('')
+const dateTo = ref(new Date().toISOString().slice(0, 10))
 const refreshExisting = ref(false)
 
 const starting = ref(false)
@@ -26,6 +26,54 @@ const MODE_LABELS: Record<CrawlMode, string> = {
   date_range: 'Tarih aralığı (o tarihlerdeki tüm kararlar)',
   full: 'Tam liste',
   seed_keywords: 'Anahtar kelime taraması',
+}
+
+// --- daily update -------------------------------------------------------------
+const runningDaily = ref<number | null>(null)
+const dailyError = ref('')
+
+function dailyReads(s: SourceCoverage) {
+  const plan = coverage.value?.daily
+  if (!plan) return ''
+  return s.daily_by_date
+    ? `Son ${plan.lookback_days} günün kararları, gün gün`
+    : `Listenin başından, art arda ${plan.known_pages} sayfada yeni belge çıkmayana kadar; ${plan.thorough_day} gecesi listenin tamamı`
+}
+
+function dailyOutcome(s: SourceCoverage) {
+  const last = s.latest_daily
+  if (!last) return 'Henüz çalışmadı'
+  if (last.status === 'done') return `${number(last.documents_created)} yeni belge`
+  return STATUS_LABELS[last.status]
+}
+
+async function runDaily(s: SourceCoverage) {
+  runningDaily.value = s.id
+  dailyError.value = ''
+  try {
+    await adminCrawler.runDailyNow(s.id)
+    await Promise.all([loadJobs(), loadCoverage()])
+  } catch (err) {
+    dailyError.value = errorText(err, 'Günlük güncelleme başlatılamadı.')
+  } finally {
+    runningDaily.value = null
+  }
+}
+
+// --- archive crawl (backfill) ---------------------------------------------------
+const today = new Date().toISOString().slice(0, 10)
+
+/** How many days a date-range crawl will walk through, when both dates are set. */
+const dayCount = computed(() => {
+  if (!dateFrom.value || !dateTo.value) return 0
+  const days = (Date.parse(dateTo.value) - Date.parse(dateFrom.value)) / 86400000 + 1
+  return days > 0 ? Math.round(days) : 0
+})
+
+const MODE_EXPLANATIONS: Record<CrawlMode, string> = {
+  date_range: 'Seçilen aralıktaki her gün ayrı ayrı okunur, en yeni günden en eskiye; her günün bütün sayfaları alınır. Aralığın sonuna gelince tarama biter.',
+  full: 'Kaynağın bütün listesi baştan sona okunur; mevzuatta her mevzuat türü ayrı ayrı. Listenin sonuna gelince tarama biter.',
+  seed_keywords: 'Her anahtar kelime sitenin kendi aramasında aranır ve sonuçlarının ilk sayfaları alınır. Kapsamlı değildir; tarih aralığıyla taranamayan bir konuyu tamamlamak içindir.',
 }
 
 // Only sources the backend has a crawler for.
@@ -39,7 +87,10 @@ watch(selected, (source) => {
 
 async function loadCoverage() {
   coverage.value = await adminCrawler.getCoverage()
-  if (sourceId.value === null && crawlable.value.length) sourceId.value = crawlable.value[0].id
+  if (sourceId.value === null && crawlable.value.length) {
+    // Start on a court that can be read by date: the usual archive crawl.
+    sourceId.value = (crawlable.value.find((s) => s.crawl_modes.includes('date_range')) ?? crawlable.value[0]).id
+  }
 }
 
 async function loadJobs() {
@@ -201,13 +252,54 @@ onUnmounted(() => {
       </table>
     </div>
 
-    <h2 class="mb-1 text-lg font-semibold">Yeni Tarama Başlat</h2>
+    <h2 class="mb-1 text-lg font-semibold">Günlük güncelleme <span class="text-sm font-normal" style="color: var(--color-text-muted)">— otomatik</span></h2>
+    <p class="mb-3 text-sm" style="color: var(--color-text-muted)">
+      Her kaynak her gün {{ coverage?.daily.times.join(' ve ') }}'te yeni yayımlananlar için kendiliğinden taranır. Bunu
+      başlatmanız gerekmez ve bir arşiv taraması sürerken de çalışır. Dizinde olan belgeler yeniden indirilmez.
+    </p>
+    <div class="mb-2 overflow-x-auto rounded-lg border" style="border-color: var(--color-border)" data-testid="daily-table">
+      <table class="w-full text-sm">
+        <thead>
+          <tr class="text-left text-xs" style="color: var(--color-text-muted)">
+            <th class="px-3 py-2">Kaynak</th>
+            <th class="px-3 py-2">Ne okur</th>
+            <th class="px-3 py-2">Son çalışma</th>
+            <th class="px-3 py-2"></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="s in crawlable" :key="s.key" class="border-t" style="border-color: var(--color-border)">
+            <td class="px-3 py-2">{{ s.name }}</td>
+            <td class="px-3 py-2 text-xs" style="color: var(--color-text-muted)">{{ dailyReads(s) }}</td>
+            <td class="px-3 py-2 text-xs">
+              <template v-if="s.latest_daily">{{ formatDate(s.latest_daily.created_at) }} · </template>{{ dailyOutcome(s) }}
+            </td>
+            <td class="px-3 py-2 text-right">
+              <span v-if="s.daily_job" class="text-xs" style="color: var(--color-accent)">● çalışıyor</span>
+              <button
+                v-else type="button"
+                class="whitespace-nowrap rounded-md border px-2 py-1 text-xs disabled:opacity-50" style="border-color: var(--color-border)"
+                :disabled="runningDaily === s.id" :aria-label="`${s.name} için şimdi güncelle`"
+                @click="runDaily(s)"
+              >
+                Şimdi güncelle
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p v-if="dailyError" class="mb-2 text-xs" style="color: #b3261e" role="alert">{{ dailyError }}</p>
+    <p class="mb-8 text-xs" style="color: var(--color-text-muted)">
+      Tarih aralığıyla okunabilen kaynaklarda son {{ coverage?.daily.lookback_days }} gün her seferinde yeniden okunur,
+      çünkü mahkemeler kararları gecikmeli yayımlar. Bir kaynak 36 saat güncellenmezse günlük operasyon e-postası uyarır.
+    </p>
+
+    <h2 class="mb-1 text-lg font-semibold">Arşiv taraması <span class="text-sm font-normal" style="color: var(--color-text-muted)">— elle başlatılır, bitince durur</span></h2>
     <p class="mb-4 text-sm" style="color: var(--color-text-muted)">
-      Yargıtay, Danıştay ve bölge adliye mahkemeleri tarih aralığıyla eksiksiz taranabilir; Anayasa Mahkemesi ve
-      mevzuat tam liste olarak taranır. Dizinde zaten olan belgeler atlanır. Buradan başlatılan bir arşiv taraması
-      bitince durur; her kaynak için aynı anda tek arşiv taraması çalışır. Günlük güncelleme bundan bağımsızdır:
-      her kaynak her gün 03:00 ve 15:00'te yeni yayımlananlar için kendiliğinden taranır, arşiv taraması sürerken de.
-      İkisi aynı siteye birlikte yüklenmez; istekleri sırayla gider.
+      Bir kaynağın geçmişini dizine almak için. Her kaynak için aynı anda tek arşiv taraması çalışır; günlük güncellemeyle
+      birlikte çalışırken ikisi aynı siteye birlikte yüklenmez, istekleri sırayla gider (her siteye en çok saniyede bir istek).
+      Dizinde zaten olan belgeler atlanır.
     </p>
 
     <form class="mb-8 space-y-3 rounded-lg border p-4" style="border-color: var(--color-border)" @submit.prevent="startCrawl">
@@ -236,7 +328,11 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-if="mode === 'date_range'" class="flex flex-wrap gap-4">
+      <p class="rounded-lg px-3 py-2 text-xs" style="background: var(--color-bg)" data-testid="mode-explanation">
+        {{ MODE_EXPLANATIONS[mode] }}
+      </p>
+
+      <div v-if="mode === 'date_range'" class="flex flex-wrap items-center gap-4">
         <label class="text-sm">
           Başlangıç
           <input
@@ -248,11 +344,14 @@ onUnmounted(() => {
         <label class="text-sm">
           Bitiş
           <input
-            v-model="dateTo" type="date" required
+            v-model="dateTo" type="date" required :max="today"
             class="ml-2 rounded-lg border px-2 py-1"
             style="border-color: var(--color-border); background: var(--color-surface)"
           />
         </label>
+        <span v-if="dayCount" class="text-xs" style="color: var(--color-text-muted)">
+          {{ number(dayCount) }} gün taranacak
+        </span>
       </div>
 
       <div v-if="mode === 'seed_keywords'">
@@ -308,7 +407,7 @@ onUnmounted(() => {
         style="background: var(--color-primary); color: var(--color-primary-contrast)"
         :disabled="starting || sourceId === null || !!selected?.active_job"
       >
-        {{ starting ? 'Başlatılıyor…' : 'Taramayı Başlat' }}
+        {{ starting ? 'Başlatılıyor…' : 'Arşiv taramasını başlat' }}
       </button>
       <p v-if="selected?.active_job" class="text-xs" style="color: var(--color-text-muted)">
         Bu kaynak için bitmemiş bir arşiv taraması var; yenisini başlatmadan önce onu bitirin veya iptal edin.

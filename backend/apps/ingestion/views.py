@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db.models import Count, Max, Min, Q
 from django.utils import timezone
 from rest_framework import mixins, permissions, status, viewsets
@@ -64,6 +65,21 @@ class CrawlJobViewSet(
     def cancel(self, request, pk=None):
         return self._control(crawler.cancel_job, 'Bu tarama zaten sona ermiş.')
 
+    @action(detail=False, methods=['post'])
+    def run_daily(self, request):
+        """POST {source}: the source's daily update now, instead of at the
+        next scheduled time. 409 while its previous daily run is unfinished."""
+        source = Source.objects.filter(id=request.data.get('source'), is_active=True).first()
+        adapter_cls = ADAPTER_REGISTRY.get(source.key) if source else None
+        if adapter_cls is None:
+            return Response({'source': ['Bu kaynak için tarayıcı yok.']}, status=status.HTTP_400_BAD_REQUEST)
+        job = crawler.start_daily_job(source, adapter_cls)
+        if job is None:
+            return Response({'detail': 'Bu kaynağın günlük güncellemesi zaten çalışıyor.'}, status=status.HTTP_409_CONFLICT)
+        job.requested_by = request.user
+        job.save(update_fields=['requested_by'])
+        return Response(CrawlJobSerializer(job).data, status=status.HTTP_201_CREATED)
+
     @action(detail=False, methods=['get'])
     def default_keywords(self, request):
         return Response({'keywords': crawler.DEFAULT_SEED_KEYWORDS})
@@ -108,6 +124,7 @@ class CoverageView(APIView):
             daily_active = unfinished.filter(kind=CrawlJob.Kind.DAILY).first()
             last_done = jobs.filter(status=CrawlJob.Status.DONE, kind=CrawlJob.Kind.BACKFILL).order_by('-finished_at').first()
             last_daily = jobs.filter(status=CrawlJob.Status.DONE, kind=CrawlJob.Kind.DAILY).order_by('-finished_at').first()
+            latest_daily = jobs.filter(kind=CrawlJob.Kind.DAILY).order_by('-created_at').first()
             sources.append({
                 'id': source.id,
                 'key': source.key,
@@ -126,9 +143,23 @@ class CoverageView(APIView):
                 'active_job': str(active.id) if active else None,
                 'daily_job': str(daily_active.id) if daily_active else None,
                 'last_daily_run': last_daily.finished_at if last_daily else None,
+                # The most recent daily job whatever became of it, for its outcome.
+                'latest_daily': {
+                    'status': latest_daily.status, 'created_at': latest_daily.created_at,
+                    'documents_created': latest_daily.documents_created,
+                } if latest_daily else None,
+                # How this source's daily update reads it.
+                'daily_by_date': bool(adapter_cls) and 'day' in adapter_cls.crawl_unit_kinds,
                 'failed_jobs': jobs.filter(status=CrawlJob.Status.ERROR).count(),
             })
         return Response({
+            # What the daily update does, for the admin screen to describe it.
+            'daily': {
+                'times': ['03:00', '15:00'],   # CELERY_BEAT_SCHEDULE, daily-crawl-*
+                'lookback_days': settings.CRAWL_INCREMENTAL_LOOKBACK_DAYS,
+                'known_pages': settings.CRAWL_DAILY_KNOWN_PAGES,
+                'thorough_day': 'Pazar',
+            },
             'total_documents': sum(s['documents'] for s in sources),
             'total_without_embedding': sum(s['without_embedding'] for s in sources),
             'sources': sources,

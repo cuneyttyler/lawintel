@@ -22,7 +22,7 @@ test('crawler screen shows coverage and adapts the form to the source', async ({
   await expect(page).toHaveURL(/\/admin\/crawler/)
 
   // Coverage lists every source, including the regional courts added in v2.
-  const coverage = page.getByRole('table')
+  const coverage = page.getByRole('table').first()
   await expect(coverage.getByRole('row', { name: /Yargıtay/ })).toBeVisible()
   await expect(coverage.getByRole('row', { name: /Bölge Adliye/ })).toBeVisible()
   await expect(coverage.getByRole('row', { name: /Mevzuat Bilgi Sistemi/ })).toBeVisible()
@@ -37,6 +37,7 @@ test('crawler screen shows coverage and adapts the form to the source', async ({
     'Anahtar kelime taraması',
   ])
   await expect(page.getByLabel('Başlangıç')).toBeVisible()
+  await expect(page.getByTestId('mode-explanation')).toContainText('en yeni günden en eskiye')
 
   await mode.selectOption({ label: 'Anahtar kelime taraması' })
   await expect(page.getByLabel(/Anahtar kelimeler/)).toBeVisible()
@@ -46,6 +47,18 @@ test('crawler screen shows coverage and adapts the form to the source', async ({
   await source.selectOption({ label: 'Anayasa Mahkemesi' })
   await expect(mode.locator('option')).toHaveText(['Tam liste'])
   await expect(page.getByLabel(/Anahtar kelimeler/)).toBeHidden()
+  await expect(page.getByTestId('mode-explanation')).toContainText('bütün listesi')
+})
+
+test('the daily update is shown per source and can be run now', async ({ page }) => {
+  await page.goto('/admin/crawler')
+  const daily = page.getByTestId('daily-table')
+  await expect(daily.getByRole('row', { name: /Yargıtay/ })).toContainText('Son 14 günün kararları')
+  await expect(daily.getByRole('row', { name: /Anayasa Mahkemesi/ })).toContainText('Listenin başından')
+
+  await daily.getByRole('button', { name: 'Danıştay için şimdi güncelle' }).click()
+  await expect(daily.getByRole('row', { name: /Danıştay/ })).toContainText('çalışıyor')
+  await expect(page.locator('div', { hasText: /^Danıştay/ }).filter({ hasText: 'Günlük güncelleme' }).last()).toBeVisible()
 })
 
 test('start, pause, resume and cancel a crawl', async ({ page }) => {
@@ -53,14 +66,14 @@ test('start, pause, resume and cancel a crawl', async ({ page }) => {
   await page.getByLabel('Kaynak').selectOption({ label: 'Danıştay' })
   await page.getByLabel('Başlangıç').fill('2024-03-01')
   await page.getByLabel('Bitiş').fill('2024-03-05')
-  await page.getByRole('button', { name: 'Taramayı Başlat' }).click()
+  await page.getByRole('button', { name: 'Arşiv taramasını başlat' }).click()
 
   const job = page.locator('div', { hasText: /^Danıştay/ }).filter({ hasText: '2024-03-01 – 2024-03-05' }).last()
   await expect(job).toContainText('Bekliyor')
   await expect(job).toContainText('0/5')
 
   // The source is now busy: a second crawl cannot be started for it.
-  await expect(page.getByRole('button', { name: 'Taramayı Başlat' })).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Arşiv taramasını başlat' })).toBeDisabled()
   await expect(page.getByText(/bitmemiş bir arşiv taraması var/)).toBeVisible()
 
   await job.getByRole('button', { name: 'Duraklat' }).click()
@@ -79,8 +92,10 @@ test('a date range ending in the future is refused with a message', async ({ pag
   await page.getByLabel('Kaynak').selectOption({ label: 'Yargıtay' })
   await page.getByLabel('Başlangıç').fill('2024-03-01')
   await page.getByLabel('Bitiş').fill('2999-01-01')
-  await page.getByRole('button', { name: 'Taramayı Başlat' }).click()
-  await expect(page.getByText('Bitiş tarihi gelecekte olamaz.')).toBeVisible()
+  await page.getByRole('button', { name: 'Arşiv taramasını başlat' }).click()
+  // The date field itself refuses it (the server refuses it too: test_admin_api.py).
+  expect(await page.getByLabel('Bitiş').evaluate((el: HTMLInputElement) => el.validity.rangeOverflow)).toBe(true)
+  await expect(page.locator('div', { hasText: /^Yargıtay/ }).filter({ hasText: '2999-01-01' })).toHaveCount(0)
 })
 
 test('ordinary users cannot reach the admin panel', async ({ page }) => {

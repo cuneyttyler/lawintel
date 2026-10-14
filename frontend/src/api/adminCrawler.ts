@@ -53,10 +53,22 @@ export interface SourceCoverage {
   /** The unfinished daily job, if any. */
   daily_job: string | null
   last_daily_run: string | null
+  /** The most recent daily job, whatever became of it. */
+  latest_daily: { status: CrawlStatus; created_at: string; documents_created: number } | null
+  /** The daily update reads this source by date (otherwise from the top of its listing). */
+  daily_by_date: boolean
   failed_jobs: number
 }
 
+export interface DailyPlan {
+  times: string[]
+  lookback_days: number
+  known_pages: number
+  thorough_day: string
+}
+
 export interface Coverage {
+  daily: DailyPlan
   total_documents: number
   total_without_embedding: number
   sources: SourceCoverage[]
@@ -106,5 +118,11 @@ export async function startCrawlJob(params: {
 
 export async function controlCrawlJob(id: string, action: 'pause' | 'resume' | 'cancel') {
   const res = await client.post<CrawlJob>(`/ingestion/crawl-jobs/${id}/${action}/`)
+  return res.data
+}
+
+/** The source's daily update now, instead of at the next scheduled time. */
+export async function runDailyNow(source: number) {
+  const res = await client.post<CrawlJob>('/ingestion/crawl-jobs/run_daily/', { source })
   return res.data
 }

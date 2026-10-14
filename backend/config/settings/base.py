@@ -119,6 +119,13 @@ CELERY_TIMEZONE = 'Europe/Istanbul'
 CELERY_TASK_ACKS_LATE = True
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+# Crawl steps have a queue of their own. A step spends most of its time
+# waiting on a court's site (one request a second per site), so it wants
+# many cheap slots; the default queue (embeddings, reminders, the digest,
+# starting the daily runs) wants few. Sharing two slots, a long embedding
+# run stalled every crawl, and five daily jobs plus a backfill queued
+# behind each other far below the pace the sites would allow.
+CELERY_TASK_ROUTES = {'apps.ingestion.tasks.crawl_step': {'queue': 'crawl'}}
 
 # Scheduled jobs (run by `celery -A config beat`).
 from celery.schedules import crontab  # noqa: E402

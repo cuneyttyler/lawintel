@@ -61,9 +61,17 @@ services:
       retries: 3
       start_period: 120s
 
+  # Embeddings, reminders, the digest, starting the daily runs.
   worker:
     <<: *backend
-    command: celery -A config worker --loglevel=info --concurrency=${WORKER_CONCURRENCY:-2}
+    command: celery -A config worker -Q celery --loglevel=info --concurrency=${WORKER_CONCURRENCY:-2} -n worker@%h
+
+  # Crawl steps only (CELERY_TASK_ROUTES). Each step mostly waits on a
+  # court's site, so there are more slots than CPUs; each slot is a small
+  # process (the embedding model is never loaded here).
+  crawler:
+    <<: *backend
+    command: celery -A config worker -Q crawl --loglevel=info --concurrency=${CRAWL_CONCURRENCY:-8} -n crawler@%h
 
   beat:
     <<: *backend
