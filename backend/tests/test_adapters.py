@@ -463,3 +463,13 @@ def test_live_site_still_lists_a_day_without_a_keyword(adapter_cls):
 def test_live_mevzuat_still_lists_a_type_without_a_phrase():
     listing = MevzuatAdapter().list_page(CrawlUnit('norm_type', '1'), 0, 5)
     assert len(listing.stubs) == 5 and listing.has_more
+
+
+@respx.mock
+def test_aym_summaries_are_stored_as_text_not_html():
+    respx.post(f'{AymAdapter.BASE_URL}/core/public/search').mock(return_value=httpx.Response(200, json={
+        'total': 1, 'data': [{'id': 7, 'kararKonusu': '<p>Başvuru, m&uuml;lkiyet hakkının ihlali iddiasına ilişkindir.</p>',
+                              'kararTipi': 'BireyselBasvuru', 'basvuruNo': '2022/1', 'kararVerenBirimLabel': 'Birinci Bölüm'}],
+    }))
+    stub = AymAdapter().list_page(CrawlUnit('all'), 0, 10).stubs[0]
+    assert stub.document.full_text == 'Başvuru, mülkiyet hakkının ihlali iddiasına ilişkindir.'

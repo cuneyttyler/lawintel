@@ -665,7 +665,8 @@ class AymAdapter(BaseSourceAdapter):
         stubs = []
         for row in rows:
             rid = row.get('id')
-            summary = row.get('kararKonusu') or ''
+            # The summary arrives as HTML ("<p>... m&uuml;lkiyet ...</p>").
+            summary = _strip_html(row.get('kararKonusu') or '')
             if rid is None or not summary:
                 continue
             url = (f'https://kararlarbilgibankasi.anayasa.gov.tr/BB/{rid}'
