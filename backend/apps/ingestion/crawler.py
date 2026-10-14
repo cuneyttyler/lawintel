@@ -33,6 +33,9 @@ from .models import CrawlJob
 # A broad-coverage default so a keyword crawl is usable without curating a
 # seed list first — common Turkish legal topics spanning civil, labour,
 # criminal, administrative and tax matters.
+# Days per unit of a date-range crawl.
+UNIT_DAYS = 7
+
 DEFAULT_SEED_KEYWORDS = [
     'tazminat', 'boşanma', 'nafaka', 'velayet', 'kira sözleşmesi', 'kira bedeli tespiti',
     'iş sözleşmesi feshi', 'kıdem tazminatı', 'ihbar tazminatı', 'miras', 'tapu iptali tescil',
@@ -62,6 +65,7 @@ _PACE_MAX_WAIT_SECONDS = 600
 # SLOWDOWN_HOURS, and the job waits at least RATE_LIMIT_BACKOFF_SECONDS.
 MAX_SLOWDOWN = 8
 SLOWDOWN_HOURS = 6
+QUIET_MINUTES = 20
 RATE_LIMIT_BACKOFF_SECONDS = 300
 _RATE_LIMIT_BACKOFF_CAP_SECONDS = 3600
 
@@ -100,9 +104,17 @@ def units_for(job: CrawlJob, adapter) -> list[CrawlUnit]:
             return [CrawlUnit('norm_type', str(code)) for code in adapter.NORM_TYPE_CODES]
     elif job.mode == CrawlJob.Mode.DATE_RANGE:
         if 'day' in kinds and job.date_from and job.date_to and job.date_from <= job.date_to:
-            days = (job.date_to - job.date_from).days
-            # Newest first: the recent decisions are the ones users ask about.
-            return [CrawlUnit('day', (job.date_to - timedelta(days=i)).isoformat()) for i in range(days + 1)]
+            # A week per unit, newest first (the recent decisions are the
+            # ones users ask about). Per day, a stretch with nothing
+            # published cost one request a day; Danıştay publishes months
+            # late, so a backfill from today spent its first hours on empty
+            # days. A busy week simply has more pages.
+            units, end = [], job.date_to
+            while end >= job.date_from:
+                start = max(job.date_from, end - timedelta(days=UNIT_DAYS - 1))
+                units.append(CrawlUnit('day', start.isoformat() if start == end else f'{start.isoformat()}..{end.isoformat()}'))
+                end = start - timedelta(days=1)
+            return units
     elif job.mode == CrawlJob.Mode.SEED_KEYWORDS:
         if 'keyword' in kinds:
             return [CrawlUnit('keyword', kw) for kw in (job.seed_keywords or DEFAULT_SEED_KEYWORDS)]
@@ -112,7 +124,7 @@ def units_for(job: CrawlJob, adapter) -> list[CrawlUnit]:
 def describe_unit(unit: CrawlUnit) -> str:
     return {
         'keyword': f'"{unit.value}"',
-        'day': unit.value,
+        'day': unit.value.replace('..', ' – '),
         'norm_type': f'mevzuat türü {unit.value}',
         'all': 'tam liste',
     }[unit.kind]
@@ -140,11 +152,29 @@ def pace_interval(source: Source) -> int:
 
 
 def slow_down(source: Source) -> int:
-    """Doubles the group's interval after a 429, up to MAX_SLOWDOWN times,
-    for SLOWDOWN_HOURS from the latest 429. Returns the new factor."""
-    key = f'crawl-slowdown:{pace_group(source)}'
+    """Doubles the group's interval after a 429, up to MAX_SLOWDOWN times.
+    Returns the new factor."""
+    group = pace_group(source)
+    key = f'crawl-slowdown:{group}'
     factor = min(int(cache.get(key, 1) or 1) * 2, MAX_SLOWDOWN)
     cache.set(key, factor, timeout=SLOWDOWN_HOURS * 3600)
+    cache.set(f'crawl-hold:{group}', 1, timeout=QUIET_MINUTES * 60)
+    return factor
+
+
+def speed_up(source: Source) -> int:
+    """After QUIET_MINUTES without a 429, halves the group's slowdown (down
+    to the base interval), then waits as long again before the next step.
+    With slow_down this finds the fastest rate the site tolerates instead
+    of staying slow for hours after one refusal. Returns the factor."""
+    group = pace_group(source)
+    key = f'crawl-slowdown:{group}'
+    factor = int(cache.get(key, 1) or 1)
+    if factor <= 1 or cache.get(f'crawl-hold:{group}'):
+        return factor
+    factor //= 2
+    cache.set(key, factor, timeout=SLOWDOWN_HOURS * 3600)
+    cache.set(f'crawl-hold:{group}', 1, timeout=QUIET_MINUTES * 60)
     return factor
 
 
@@ -285,6 +315,7 @@ def run_step(job_id, token: str) -> float | None:
     if interrupted is not None:
         return _page_interrupted(job, token, interrupted, created, updated, skipped, failed)
 
+    speed_up(job.source)   # a whole page went through: perhaps the site allows more now
     known_streak = 0 if created else int(job.cursor.get('known_streak', 0)) + 1
     unit_done = (
         not listing.has_more

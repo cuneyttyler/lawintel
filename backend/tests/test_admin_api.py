@@ -70,7 +70,7 @@ def test_start_date_range_crawl(staff_client, started_jobs):
     job = CrawlJob.objects.get()
     assert (job.mode, str(job.date_from), str(job.date_to), job.seed_keywords) == (
         'date_range', '2024-03-01', '2024-03-10', [])
-    assert response.json()['progress'] == {'units_done': 0, 'units_total': 10}
+    assert response.json()['progress'] == {'units_done': 0, 'units_total': 2}   # a week per unit
 
 
 @pytest.mark.parametrize('payload,field', [

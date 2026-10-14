@@ -301,6 +301,13 @@ def _post_json_strict(url: str, body: dict) -> dict:
     return payload
 
 
+def _day_span(value: str) -> tuple[str, str]:
+    """A "day" unit's dates as the sites want them: either one day
+    ("2024-03-05") or a span ("2024-03-01..2024-03-07")."""
+    start, _, end = value.partition('..')
+    return _tr_date(start), _tr_date(end or start)
+
+
 def _tr_date(iso_date: str) -> str:
     """'2024-03-05' -> '05.03.2024', the format the court sites expect."""
     return datetime.strptime(iso_date, '%Y-%m-%d').strftime('%d.%m.%Y')
@@ -363,11 +370,11 @@ class YargitayAdapter(BaseSourceAdapter):
         )
 
     def _day_body(self, iso_date: str, page: int, page_size: int) -> dict:
-        day = _tr_date(iso_date)
+        start, end = _day_span(iso_date)
         return {
             'arananKelime': '', 'esasYil': '', 'esasIlkSiraNo': '', 'esasSonSiraNo': '',
             'kararYil': '', 'kararIlkSiraNo': '', 'kararSonSiraNo': '',
-            'baslangicTarihi': day, 'bitisTarihi': day,
+            'baslangicTarihi': start, 'bitisTarihi': end,
             'siralama': '3', 'siralamaDirection': 'desc',
             'birimYrgKurulDaire': '', 'birimYrgHukukDaire': '', 'birimYrgCezaDaire': '',
             'pageSize': page_size, 'pageNumber': page + 1,
@@ -444,11 +451,11 @@ class EmsalAdapter(YargitayAdapter):
     TITLE_PREFIX = ''
 
     def _day_body(self, iso_date: str, page: int, page_size: int) -> dict:
-        day = _tr_date(iso_date)
+        start, end = _day_span(iso_date)
         return {
             'arananKelime': '', 'esasYil': '', 'esasIlkSiraNo': '', 'esasSonSiraNo': '',
             'kararYil': '', 'kararIlkSiraNo': '', 'kararSonSiraNo': '',
-            'baslangicTarihi': day, 'bitisTarihi': day,
+            'baslangicTarihi': start, 'bitisTarihi': end,
             'siralama': '1', 'siralamaDirection': 'desc',
             'pageSize': page_size, 'pageNumber': page + 1,
         }
@@ -473,12 +480,12 @@ class DanistayAdapter(BaseSourceAdapter):
             )
             extra = {'search_query': unit.value}
         elif unit.kind == 'day':
-            day = _tr_date(unit.value)
+            start, end = _day_span(unit.value)
             payload = _post_json_strict(f'{self.BASE_URL}/aramadetaylist', {'data': {
                 'andKelimeler': [], 'orKelimeler': [], 'notAndKelimeler': [], 'notOrKelimeler': [],
                 'daire': '', 'esasYil': '', 'esasIlkSiraNo': '', 'esasSonSiraNo': '',
                 'kararYil': '', 'kararIlkSiraNo': '', 'kararSonSiraNo': '',
-                'baslangicTarihi': day, 'bitisTarihi': day,
+                'baslangicTarihi': start, 'bitisTarihi': end,
                 'mevzuatNumarasi': '', 'mevzuatAdi': '', 'madde': '',
                 'siralama': '1', 'siralamaDirection': 'desc',
                 'pageSize': page_size, 'pageNumber': page + 1,

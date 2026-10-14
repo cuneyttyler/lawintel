@@ -519,3 +519,13 @@ def test_word_html_keeps_paragraphs_and_joins_wrapped_lines():
 
     raw = '<p class=MsoNormal>Başvuru, yaşam\r\r\nhakkının ihlali</p>\r\n<p>&nbsp;</p><p>HÜKÜM</p><table><tr><td>A</td></tr></table>'
     assert _word_html_to_text(raw) == 'Başvuru, yaşam hakkının ihlali\n\nHÜKÜM\nA'
+
+
+@respx.mock
+@pytest.mark.parametrize('adapter_cls', [YargitayAdapter, EmsalAdapter, DanistayAdapter])
+def test_a_week_is_asked_for_as_one_date_span(adapter_cls):
+    route = respx.post(f'{adapter_cls.BASE_URL}/aramadetaylist').mock(
+        return_value=httpx.Response(200, json={'data': {'data': [], 'recordsTotal': 0}}))
+    adapter_cls().list_page(CrawlUnit('day', '2024-03-04..2024-03-10'), 0, 100)
+    body = json.loads(route.calls.last.request.content)['data']
+    assert (body['baslangicTarihi'], body['bitisTarihi']) == ('04.03.2024', '10.03.2024')

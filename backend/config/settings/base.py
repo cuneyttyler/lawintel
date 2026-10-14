@@ -169,7 +169,10 @@ CRAWL_INCREMENTAL_LOOKBACK_DAYS = int(os.environ.get('CRAWL_INCREMENTAL_LOOKBACK
 # Seconds between requests to each pace group (crawler._pace): a site, or
 # sites behind the same infrastructure, which limits us as one client.
 CRAWL_PACE_SECONDS = {
-    'adalet-karararama': int(os.environ.get('CRAWL_PACE_ADALET_SECONDS', '3')),   # Yargıtay, Danıştay, UYAP Emsal
+    # Yargıtay, Danıştay, UYAP Emsal. Their firewall refused 3 s and 6 s and
+    # held at 12 s (2026-10-14); 5 s is the floor the adaptive pace
+    # (crawler.slow_down/speed_up) works up from.
+    'adalet-karararama': int(os.environ.get('CRAWL_PACE_ADALET_SECONDS', '5')),
     'tr-mevzuat': int(os.environ.get('CRAWL_PACE_MEVZUAT_SECONDS', '2')),
     'tr-aym': int(os.environ.get('CRAWL_PACE_AYM_SECONDS', '1')),
 }

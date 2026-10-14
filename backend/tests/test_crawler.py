@@ -176,12 +176,41 @@ def test_keyword_crawl_without_keywords_uses_the_default_list(fake, source):
     assert job.queries_processed == len(crawler.DEFAULT_SEED_KEYWORDS)
 
 
-def test_date_range_crawl_takes_one_day_at_a_time_newest_first(fake, source):
-    fake.pages = {('day', '2024-03-05', 0): (['d5'], False), ('day', '2024-03-03', 0): (['d3'], False)}
-    job = _run(_job(source, mode='date_range', date_from=date(2024, 3, 3), date_to=date(2024, 3, 5)))
+def test_date_range_crawl_takes_a_week_at_a_time_newest_first(fake, source):
+    fake.pages = {
+        ('day', '2024-03-04..2024-03-10', 0): (['w2a', 'w2b'], True),
+        ('day', '2024-03-04..2024-03-10', 1): (['w2c'], False),
+        ('day', '2024-03-01..2024-03-03', 0): (['w1'], False),   # the start of the range: a short week
+    }
+    job = _run(_job(source, mode='date_range', date_from=date(2024, 3, 1), date_to=date(2024, 3, 10)))
 
-    assert fake.listed == [('day', '2024-03-05', 0), ('day', '2024-03-04', 0), ('day', '2024-03-03', 0)]
-    assert (job.status, job.documents_created, job.queries_processed) == ('done', 2, 3)
+    assert fake.listed == [('day', '2024-03-04..2024-03-10', 0), ('day', '2024-03-04..2024-03-10', 1),
+                           ('day', '2024-03-01..2024-03-03', 0)]
+    assert (job.status, job.documents_created, job.queries_processed) == ('done', 4, 2)
+
+
+def test_a_one_day_range_is_one_day():
+    units = crawler.units_for(CrawlJob(mode='date_range', date_from=date(2024, 3, 5), date_to=date(2024, 3, 5)), FakeAdapter())
+    assert units == [CrawlUnit('day', '2024-03-05')]
+
+
+def test_the_pace_speeds_up_again_after_a_quiet_spell(counting_cache, settings):
+    from django.core.cache import cache
+
+    settings.CRAWL_PACE_SECONDS = {'adalet-karararama': 5}
+    emsal = SourceFactory(key='tr-emsal')
+    crawler.slow_down(emsal)
+    crawler.slow_down(emsal)
+    assert crawler.pace_interval(emsal) == 20
+
+    assert crawler.speed_up(emsal) == 4                     # too soon after the 429: no change
+    cache.delete('crawl-hold:adalet-karararama')            # ...QUIET_MINUTES later
+    assert crawler.speed_up(emsal) == 2 and crawler.pace_interval(emsal) == 10
+    assert crawler.speed_up(emsal) == 2                     # and it waits as long again before the next step
+    cache.delete('crawl-hold:adalet-karararama')
+    crawler.speed_up(emsal)
+    cache.delete('crawl-hold:adalet-karararama')
+    assert crawler.speed_up(emsal) == 1 and crawler.pace_interval(emsal) == 5   # never below the base
 
 
 def test_stop_at_known_ends_a_unit_at_the_first_page_with_nothing_new(fake, source):

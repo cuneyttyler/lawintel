@@ -70,7 +70,7 @@ test('start, pause, resume and cancel a crawl', async ({ page }) => {
 
   const job = page.locator('div', { hasText: /^Danıştay/ }).filter({ hasText: '2024-03-01 – 2024-03-05' }).last()
   await expect(job).toContainText('Bekliyor')
-  await expect(job).toContainText('0/5')
+  await expect(job).toContainText('Bekliyor')   // five days are one week-unit: no unit counter shown
 
   // The source is now busy: a second crawl cannot be started for it.
   await expect(page.getByRole('button', { name: 'Arşiv taramasını başlat' })).toBeDisabled()
