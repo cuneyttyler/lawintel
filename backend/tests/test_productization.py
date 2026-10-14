@@ -665,6 +665,10 @@ def test_production_settings_refuse_to_start_half_configured():
     assert started.returncode == 0, started.stderr
     assert started.stdout.split() == ['False', 'True', "['https://example.com']", '1', 'RedisCache', 'True']
 
+    # Before launch, mail can go to the log instead; then no mail server is needed.
+    to_log = run({**complete, 'EMAIL_HOST': '', 'EMAIL_BACKEND': 'django.core.mail.backends.console.EmailBackend'})
+    assert to_log.returncode == 0, to_log.stderr
+
     for missing in ('DJANGO_SECRET_KEY', 'EMAIL_HOST', 'FRONTEND_URL'):
         # Set to empty, not left out: a developer's .env would otherwise fill it in.
         refused = run({**complete, missing: ''})

@@ -67,9 +67,12 @@ CACHES = {
 }
 REST_FRAMEWORK['NUM_PROXIES'] = int(os.environ.get('NUM_PROXIES', '1'))  # noqa: F405
 
-# Real mail is a condition of running in production: verification and
-# password reset depend on it.
+# Real mail is the default, and then its server must be configured:
+# verification and password reset depend on it. Before launch the mail can
+# be written to the log instead (EMAIL_BACKEND=...console.EmailBackend);
+# turn EMAIL_VERIFICATION_REQUIRED off with it, since nobody receives the link.
 EMAIL_BACKEND = os.environ.get('EMAIL_BACKEND', 'django.core.mail.backends.smtp.EmailBackend')  # noqa: F405
-_required('EMAIL_HOST')
+if EMAIL_BACKEND.endswith('smtp.EmailBackend'):
+    _required('EMAIL_HOST')
 _required('FRONTEND_URL')
 EMAIL_VERIFICATION_REQUIRED = os.environ.get('EMAIL_VERIFICATION_REQUIRED', 'true').lower() == 'true'  # noqa: F405
