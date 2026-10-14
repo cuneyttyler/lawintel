@@ -91,8 +91,41 @@ export interface DocumentSummary {
   summary_flags: string[]
 }
 
+/** Read from the document's own text when it was stored, by rule; keys only where found. */
+export interface DocumentFacts {
+  esas_no?: string
+  karar_no?: string
+  decision_date?: string
+  filing_date?: string
+  case_type?: string
+  court?: string
+  outcome?: string
+  remedy?: string
+  cited_laws?: { number: string; name: string }[]
+  cited_articles?: string[]
+  cited_decisions?: { esas_no: string; karar_no: string }[]
+  law_number?: string
+  adopted_on?: string
+  gazette_date?: string
+  gazette_number?: string
+  /** The source's listing values, where they disagreed with the text. */
+  listing?: { esas_no: string; karar_no: string; decision_date: string }
+  /** What the source's API states outright (AYM). */
+  source?: {
+    decision_type?: string
+    outcome?: string
+    application_date?: string
+    gazette_date?: string
+    gazette_number?: string | number
+    subject?: string
+  }
+}
+
 export interface DocumentDetail extends DocumentListItem, DocumentSummary {
   url: string
+  facts: DocumentFacts
+  /** e.g. "listing_esas_no", "no_date". */
+  quality_issues: string[]
   full_text: string
   /** 'KESİNLEŞTİ' / 'KESİNLEŞMEDİ' where the source reports it, as of when the decision was fetched. */
   finality: string

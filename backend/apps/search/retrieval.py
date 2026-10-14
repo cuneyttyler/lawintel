@@ -331,8 +331,13 @@ def _ingest_live_result(source: Source, adapter, live_result: LiveResult) -> Doc
         return None
     if raw is None or not raw.full_text.strip():
         return None
+    from apps.documents import extraction
+    from apps.documents.indexing import index_document
 
-    return Document.objects.create(
+    if extraction.rejection_reason(extraction.clean_text(raw.full_text), raw.doc_type):
+        return None
+
+    return index_document(Document(
         source=source,
         external_id=live_result.external_id,
         url=raw.url or live_result.url,
@@ -345,7 +350,7 @@ def _ingest_live_result(source: Source, adapter, live_result: LiveResult) -> Doc
         norm_type=raw.norm_type,
         finality=raw.finality,
         full_text=raw.full_text,
-    )
+    ), source_facts=raw.extra)
 
 
 def live_search_and_ingest(query: str, *, country: str | None = None, limit: int = 5) -> list[Document]:

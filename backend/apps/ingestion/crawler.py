@@ -22,6 +22,8 @@ from django.db import transaction
 from django.db.models import F
 from django.utils import timezone
 
+from apps.documents import extraction
+from apps.documents.indexing import index_document
 from apps.documents.models import Document
 from apps.jurisdictions.models import Source
 from apps.search.adapters import ADAPTER_REGISTRY, CrawlUnit, LiveResult, RateLimited, RawDocument, SourceUnavailable
@@ -162,20 +164,27 @@ def _pace(source: Source) -> None:
         waited += 0.25
 
 
-def _persist(source: Source, raw: RawDocument, stub: LiveResult, existing: Document | None) -> None:
+def _persist(source: Source, raw: RawDocument, stub: LiveResult, existing: Document | None) -> Document:
+    """Stores the document as the listing describes it, then lets its own
+    text correct and complete that (apps.documents.indexing)."""
     title = raw.title or stub.title
     if existing is not None:
-        existing.full_text = raw.full_text or existing.full_text
-        existing.title = title or existing.title
-        existing.finality = raw.finality or existing.finality
-        existing.save(update_fields=['full_text', 'title', 'finality'])
-        return
-    Document.objects.create(
-        source=source, external_id=raw.external_id, url=raw.url or stub.url, title=title,
-        doc_type=raw.doc_type, court_chamber=raw.court_chamber, decision_date=raw.decision_date,
-        esas_no=raw.esas_no, karar_no=raw.karar_no, norm_type=raw.norm_type, finality=raw.finality,
-        full_text=raw.full_text,
-    )
+        document = existing
+        document.full_text = raw.full_text or existing.full_text
+        document.title = title or existing.title
+        document.finality = raw.finality or existing.finality
+        for field in ('esas_no', 'karar_no', 'decision_date', 'court_chamber'):
+            value = getattr(raw, field)
+            if value:
+                setattr(document, field, value)
+    else:
+        document = Document(
+            source=source, external_id=raw.external_id, url=raw.url or stub.url, title=title,
+            doc_type=raw.doc_type, court_chamber=raw.court_chamber, decision_date=raw.decision_date,
+            esas_no=raw.esas_no, karar_no=raw.karar_no, norm_type=raw.norm_type, finality=raw.finality,
+            full_text=raw.full_text,
+        )
+    return index_document(document, source_facts=raw.extra)
 
 
 def _fail(job: CrawlJob, message: str) -> None:
@@ -232,6 +241,7 @@ def run_step(job_id, token: str) -> float | None:
     config = job.source.config or {}
     created = updated = skipped = failed = 0
     interrupted: SourceUnavailable | None = None
+    rejected: list[str] = []
     existing_by_id = {
         doc.external_id: doc
         for doc in Document.objects.filter(source=job.source, external_id__in=[s.external_id for s in listing.stubs])
@@ -257,12 +267,21 @@ def run_step(job_id, token: str) -> float | None:
         if raw is None or not raw.full_text.strip():
             failed += 1
             continue
+        reason = extraction.rejection_reason(extraction.clean_text(raw.full_text), raw.doc_type)
+        if reason:
+            # Not a document: an error page, an empty shell, a fragment.
+            # Counted and noted, never stored.
+            failed += 1
+            rejected.append(f'{stub.external_id}: {reason}')
+            continue
         _persist(job.source, raw, stub, existing)
         if existing is None:
             created += 1
         else:
             updated += 1
 
+    if rejected:
+        _note_rejections(job, rejected)
     if interrupted is not None:
         return _page_interrupted(job, token, interrupted, created, updated, skipped, failed)
 
@@ -326,6 +345,13 @@ def _listing_failed(job: CrawlJob, message: str, *, note: str = '') -> float | N
         current_status_note=(note or f'Kaynak yanıt vermedi; {int(delay)} sn sonra yeniden denenecek.')[:255],
     )
     return delay
+
+
+def _note_rejections(job: CrawlJob, rejected: list[str]) -> None:
+    stamp = f'{timezone.now():%Y-%m-%d %H:%M}'
+    lines = '\n'.join(f'[{stamp}] belge alınmadı — {line}' for line in rejected)
+    CrawlJob.objects.filter(id=job.id).update(error_log=(lines + '\n' + (job.error_log or ''))[:8000])
+    job.error_log = (lines + '\n' + (job.error_log or ''))[:8000]
 
 
 def _page_interrupted(job, token, exc, created, updated, skipped, failed) -> float | None:

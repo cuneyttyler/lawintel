@@ -29,6 +29,14 @@ pytestmark = pytest.mark.django_db
 FAKE_KEY = 'test-fake'
 
 
+def decision_text(marker: str) -> str:
+    """Enough of a decision to pass the crawler's checks (extraction.rejection_reason)."""
+    return (f'T.C.\nİSTANBUL 1. ASLİYE TİCARET MAHKEMESİ\nESAS NO : 2024/1\nKARAR NO : 2024/2\n'
+            f'DAVA : Alacak\nKARAR TARİHİ : 01/03/2024\n\nMetin {marker}. '
+            + 'Davacı vekili dava dilekçesinde özetle alacağın tahsilini istemiştir. ' * 6
+            + '\nHÜKÜM: Davanın REDDİNE, istinaf yolu açık olmak üzere karar verildi.')
+
+
 class FakeAdapter:
     """Lists whatever `pages` says, keyed by (unit kind, unit value, page)."""
 
@@ -53,7 +61,7 @@ class FakeAdapter:
         if external_id in type(self).unfetchable:
             return None
         return RawDocument(
-            external_id=external_id, url='', title='', full_text=f'Metin {external_id} yeni', doc_type='decision',
+            external_id=external_id, url='', title='', full_text=decision_text(f'{external_id} yeni'), doc_type='decision',
             court_chamber=kwargs['metadata']['court_chamber'], finality='KESİNLEŞTİ',
         )
 
@@ -124,7 +132,7 @@ def test_refresh_existing_refetches_and_updates(fake, source):
 
     assert (job.documents_created, job.documents_updated) == (0, 1)
     doc = Document.objects.get(external_id='a')
-    assert doc.full_text == 'Metin a yeni'
+    assert 'Metin a yeni.' in doc.full_text
     assert 'metin a yeni' in doc.normalized_text
 
 
@@ -140,7 +148,7 @@ def test_a_document_that_cannot_be_fetched_is_counted_and_passed_over(fake, sour
 
 def test_listing_rows_that_carry_their_document_need_no_fetch(fake, source, monkeypatch):
     def list_page(self, unit, page, page_size):
-        raw = RawDocument(external_id='x', url='', title='Hazır', full_text='Özet metni', doc_type='decision')
+        raw = RawDocument(external_id='x', url='', title='Hazır', full_text=decision_text('hazır'), doc_type='decision')
         return ListPage([LiveResult(external_id='x', url='', title='Hazır', snippet='', document=raw)], False)
 
     monkeypatch.setattr(FakeAdapter, 'list_page', list_page)

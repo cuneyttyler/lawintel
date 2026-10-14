@@ -72,6 +72,9 @@ class RawDocument:
     norm_type: str = ''
     # 'KESİNLEŞTİ' / 'KESİNLEŞMEDİ' where the source reports it (UYAP Emsal).
     finality: str = ''
+    # Structured facts the source's API states outright (AYM's outcome,
+    # Official Gazette publication), kept in Document.facts['source'].
+    extra: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -745,6 +748,14 @@ class AymAdapter(BaseSourceAdapter):
             external_id=external_id, url=full['url'] or meta.get('url', ''), title=full['title'] or meta.get('title', ''),
             full_text=text, doc_type='decision', court_chamber=full['court_chamber'], esas_no=full['esas_no'],
             karar_no=full['karar_no'], decision_date=full['decision_date'],
+            extra={
+                'decision_type': self.TYPE_LABELS.get(row.get('kararTipi'), row.get('kararTipi') or ''),
+                'outcome': row.get('kararTuruBasvuruSonucuLabel') or row.get('kararTuruDosyaSonucuLabel') or '',
+                'application_date': row.get('basvuruTarihi') or '',
+                'gazette_date': row.get('resmiGazeteTarihi') or '',
+                'gazette_number': row.get('resmiGazeteSayisi') or '',
+                'subject': full['summary'],
+            },
         )
 
     def live_search(self, query: str, filters: dict, *, limit: int = 5) -> list[LiveResult]:

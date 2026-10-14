@@ -226,6 +226,7 @@ onUnmounted(() => {
             <th class="px-3 py-2 text-right">Belge</th>
             <th class="px-3 py-2">Karar tarihleri</th>
             <th class="px-3 py-2 text-right">Daire</th>
+            <th class="px-3 py-2 text-right" title="Kaynağın listesindeki künyesi metninkiyle uyuşmayan belge / tarihi bulunamayan karar">Künye sorunu</th>
             <th class="px-3 py-2">Son günlük güncelleme</th>
             <th class="px-3 py-2">Son arşiv taraması</th>
             <th class="px-3 py-2 text-right">Hatalı</th>
@@ -244,6 +245,9 @@ onUnmounted(() => {
               <template v-else>—</template>
             </td>
             <td class="px-3 py-2 text-right tabular-nums">{{ s.chambers || '—' }}</td>
+            <td class="px-3 py-2 text-right tabular-nums" :title="`${s.listing_mismatches} künye uyuşmazlığı, ${s.without_date} tarihsiz karar`">
+              {{ s.listing_mismatches + s.without_date || '—' }}
+            </td>
             <td class="px-3 py-2">{{ formatDate(s.last_daily_run) }}</td>
             <td class="px-3 py-2">{{ formatDate(s.last_completed_crawl) }}</td>
             <td class="px-3 py-2 text-right tabular-nums">{{ s.failed_jobs || '—' }}</td>

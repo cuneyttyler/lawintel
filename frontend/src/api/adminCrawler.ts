@@ -45,6 +45,10 @@ export interface SourceCoverage {
   earliest_decision: string | null
   latest_decision: string | null
   chambers: number
+  /** Documents whose own text contradicted the source's listing (the text was used). */
+  listing_mismatches: number
+  /** Decisions with no date in the listing or the text. */
+  without_date: number
   last_document_added: string | null
   last_synced_at: string | null
   last_completed_crawl: string | null

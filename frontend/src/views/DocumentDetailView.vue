@@ -7,6 +7,7 @@ import { getDocument, listSimilarDocuments, summarizeDocument } from '@/api/docu
 import * as practiceApi from '@/api/practice'
 import type { DocumentDetail, DocumentListItem, Folder, Matter } from '@/api/types'
 import DocumentCard from '@/components/DocumentCard.vue'
+import DocumentFacts from '@/components/DocumentFacts.vue'
 
 const props = defineProps<{ id: string }>()
 const router = useRouter()
@@ -200,6 +201,8 @@ watch(() => props.id, load)
       </div>
 
       <h1 class="mb-3 text-xl font-semibold">{{ doc.title }}</h1>
+
+      <DocumentFacts :facts="doc.facts ?? {}" :quality-issues="doc.quality_issues ?? []" :doc-type="doc.doc_type" />
 
       <div class="mb-4 flex flex-wrap gap-2">
         <button

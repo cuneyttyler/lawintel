@@ -111,6 +111,9 @@ class CoverageView(APIView):
                 earliest=Min('decision_date'),
                 latest=Max('decision_date'),
                 chambers=Count('court_chamber', distinct=True, filter=~Q(court_chamber='')),
+                # Where the text contradicted the source's listing, or no date could be found anywhere.
+                listing_mismatches=Count('id', filter=Q(quality_issues__icontains='listing_')),
+                without_date=Count('id', filter=Q(doc_type='decision', decision_date__isnull=True)),
                 last_added=Max('fetched_at'),
             )
         }
@@ -136,6 +139,8 @@ class CoverageView(APIView):
                 'earliest_decision': row.get('earliest'),
                 'latest_decision': row.get('latest'),
                 'chambers': row.get('chambers', 0),
+                'listing_mismatches': row.get('listing_mismatches', 0),
+                'without_date': row.get('without_date', 0),
                 'last_document_added': row.get('last_added'),
                 'last_synced_at': source.last_synced_at,
                 'last_completed_crawl': last_done.finished_at if last_done else None,

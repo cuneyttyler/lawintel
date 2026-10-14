@@ -50,6 +50,16 @@ class Document(models.Model):
     finality = models.CharField(max_length=30, blank=True)
 
     full_text = models.TextField()
+    # Read from the text by rule (apps.documents.extraction): for a decision
+    # the case type, filing date, outcome hint, appeal route, cited laws,
+    # articles and decisions; for a law its number, adoption date and
+    # Official Gazette; `listing` holds the source's values where they
+    # disagreed with the text, `source` what the source's API added.
+    facts = models.JSONField(default=dict, blank=True)
+    # Why this document may not be what it seems: e.g. "listing_esas_no"
+    # (the text's number differed from the listing's and was used),
+    # "no_date" (no decision date anywhere).
+    quality_issues = models.JSONField(default=list, blank=True)
     # AI-generated on first request (apps.documents.summaries) and kept:
     # a short summary, what the dispute is about, and how it ended. Always
     # shown labelled as machine-written. `summary_flags` lists references

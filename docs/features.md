@@ -87,6 +87,7 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 - **AI summary**: generated on request: a summary, the subject of the dispute and the outcome, marked as AI-generated. It is stored, so the next visitor sees it without waiting. References in the summary that could not be found in the text are listed as a warning. With no AI provider configured the button reports that.
 - **Benzer kararlar**: decisions closest in meaning to this one, when there are any close enough. Absent for documents without an embedding.
 - **Finality badge** on a decision when the source states whether it is final.
+- **Künye**: what the document's own text says about it, read by rule when it was stored: court, case type, filing date, outcome (marked as read from the ruling, or as stated by the source for AYM), appeal route, Official Gazette; for laws their number, adoption date and Gazette; and the laws and code articles the text mentions. When the source's listing gave different numbers or a different date than the text, a notice shows the listing's values and says the text's were used.
 - **"Bu belge hakkında soru sor"**: creates a chat scoped to that document and navigates to it.
 - **Cited passage**: opened from a chat source (`?p=start-end`), the page scrolls to that passage and highlights it.
 - **Back link**: "← Karar aramasına dön" on a decision, "← Mevzuat aramasına dön" on legislation.
@@ -208,7 +209,7 @@ Source: [AppLayout.vue](../frontend/src/layouts/AppLayout.vue)
 
 ### Crawler tab (`/admin/crawler`)
 
-- **Coverage table**: per source, the number of documents, the range of decision dates, the number of chambers, the last completed crawl and the count of failed jobs, with a "taranıyor" marker while a crawl is unfinished. A summary line gives the total and how many documents are waiting for an embedding.
+- **Coverage table**: per source, the number of documents, "Künye sorunu" (documents whose text contradicted the listing, plus decisions with no date), the range of decision dates, the number of chambers, the last completed crawl and the count of failed jobs, with a "taranıyor" marker while a crawl is unfinished. A summary line gives the total and how many documents are waiting for an embedding.
 - **Source picker**: only sources that have a crawler. Five exist: Yargıtay, Danıştay, Bölge Adliye ve İlk Derece Mahkemeleri (UYAP Emsal), Anayasa Mahkemesi and Mevzuat Bilgi Sistemi.
 - **Crawl type**, limited to what the chosen source supports:
   - date range (Yargıtay, Danıştay, UYAP Emsal): every decision dated in the range, one day at a time, newest first;
