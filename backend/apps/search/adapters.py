@@ -223,19 +223,39 @@ class BaseSourceAdapter(abc.ABC):
 
 _TAG_RE = re.compile(r'<[^>]+>')
 _BR_RE = re.compile(r'<br\s*/?>', re.IGNORECASE)
-_STYLE_SCRIPT_RE = re.compile(r'<(style|script)\b[^>]*>.*?</\1>', re.IGNORECASE | re.DOTALL)
+_STYLE_SCRIPT_RE = re.compile(r'<(style|script|xml)\b[^>]*>.*?</\1>', re.IGNORECASE | re.DOTALL)
+# HTML comments, which is also where Word hides its settings
+# ("<!--[if gte mso 9]><xml>...</xml><![endif]-->").
+_COMMENT_RE = re.compile(r'<!--.*?-->', re.DOTALL)
 
 
 def _strip_html(raw: str) -> str:
     if not raw:
         return ''
-    text = _STYLE_SCRIPT_RE.sub('', raw)  # drop tag AND its content, not just the tags
+    text = _COMMENT_RE.sub('', raw)
+    text = _STYLE_SCRIPT_RE.sub('', text)  # drop tag AND its content, not just the tags
     text = _BR_RE.sub('\n', text)
     text = _TAG_RE.sub('', text)
     text = html_lib.unescape(text)
     text = re.sub(r'[ \t]+', ' ', text)
     text = re.sub(r'\n{3,}', '\n\n', text)
     return text.strip()
+
+
+_BLOCK_END_RE = re.compile(r'</(p|div|tr|li|h[1-6]|table|blockquote)\s*>', re.IGNORECASE)
+
+
+def _word_html_to_text(raw: str) -> str:
+    """Text of an HTML document saved from Microsoft Word, as AYM's decisions
+    are. Word wraps its source lines inside paragraphs, so a raw line break
+    is only a space; paragraphs, table rows and <br> are the real breaks."""
+    if not raw:
+        return ''
+    text = re.sub(r'\s+', ' ', _COMMENT_RE.sub('', raw))
+    text = _BLOCK_END_RE.sub('\n', text)
+    text = _strip_html(text)
+    lines = [line.strip() for line in text.split('\n')]
+    return re.sub(r'\n{3,}', '\n\n', '\n'.join(lines)).strip()
 
 
 def _parse_tr_date(s: str | None) -> date | None:
@@ -642,22 +662,52 @@ class MevzuatAdapter(BaseSourceAdapter):
 # --- AYM (Anayasa Mahkemesi) ------------------------------------------------
 
 class AymAdapter(BaseSourceAdapter):
-    """See module docstring: server-side free-text field not identified this
-    session, so this scans a bounded window of recent decisions and ranks
-    client-side. Real government data, honestly limited recall — not the
-    same guarantee as the other three adapters."""
+    """kararlarbilgibankasi.anayasa.gov.tr. Its search endpoint accepts blank
+    criteria and pages through the whole archive (all decision types:
+    individual applications, norm review, ...), newest first; the rows carry
+    a one-line subject, not the decision. The decision itself comes from
+    the same endpoint asked for one id: the `icerik` field holds the full
+    decision as HTML, which is what the site's own decision page shows.
+    (Its download button is behind a captcha; this does not use it.)
+    Free-text search is not known, so live search scans a recent window."""
 
     source_key = 'tr-aym'
     BASE_URL = 'https://kararlarbilgibankasi.anayasa.gov.tr/api'
     SEARCH_WINDOW = 150
     crawl_unit_kinds = ('all',)
+    TYPE_LABELS = {
+        'BireyselBasvuru': 'Bireysel Başvuru', 'NormDenetimi': 'Norm Denetimi', 'SiyasiParti': 'Siyasi Parti',
+        'YuceDivan': 'Yüce Divan', 'YasamaDokunulmazligi': 'Yasama Dokunulmazlığı',
+    }
+
+    @staticmethod
+    def _url(row: dict) -> str:
+        return (f"https://kararlarbilgibankasi.anayasa.gov.tr/BB/{row.get('id')}"
+                if row.get('kararTipi') == 'BireyselBasvuru' else '')
+
+    @staticmethod
+    def _title(row: dict) -> str:
+        if row.get('kararTipi') == 'BireyselBasvuru':
+            return (f"AYM {row.get('kararVerenBirimLabel', '')} — {row.get('basvuruAdi', '')} "
+                    f"(B.No: {row.get('basvuruNo', '')})")
+        label = AymAdapter.TYPE_LABELS.get(row.get('kararTipi'), row.get('kararTipi', ''))
+        numbers = ' '.join(filter(None, [row.get('esasNo') and f"E.{row['esasNo']}", row.get('kararNo') and f"K.{row['kararNo']}"]))
+        return f'AYM {label} — {numbers}'.strip(' —')
+
+    @staticmethod
+    def _metadata(row: dict) -> dict:
+        return {
+            'karar_tipi': row.get('kararTipi') or '',
+            'court_chamber': row.get('kararVerenBirimLabel') or AymAdapter.TYPE_LABELS.get(row.get('kararTipi'), ''),
+            'esas_no': row.get('basvuruNo') or row.get('esasNo') or '',
+            'karar_no': row.get('kararNo') or '',
+            'decision_date': _parse_iso_date(row.get('kararTarihi')),
+            'summary': _strip_html(row.get('kararKonusu') or ''),
+            'title': AymAdapter._title(row),
+            'url': AymAdapter._url(row),
+        }
 
     def list_page(self, unit: CrawlUnit, page: int, page_size: int) -> ListPage:
-        # Unlike the other sites, AYM's search endpoint accepts blank
-        # criteria and paginates the real full archive (verified directly:
-        # a blank-criteria call returned "total": 24948). The listing row
-        # already carries the only text we can get (the summary), so each
-        # stub arrives with its document attached and nothing more to fetch.
         if unit.kind != 'all':
             raise ValueError(f'{self.source_key} cannot list unit kind {unit.kind!r}')
         payload = _post_json_strict(f'{self.BASE_URL}/core/public/search', {'page': page, 'size': page_size})
@@ -665,23 +715,37 @@ class AymAdapter(BaseSourceAdapter):
         stubs = []
         for row in rows:
             rid = row.get('id')
-            # The summary arrives as HTML ("<p>... m&uuml;lkiyet ...</p>").
-            summary = _strip_html(row.get('kararKonusu') or '')
-            if rid is None or not summary:
+            if rid is None or not row.get('kararTipi'):
                 continue
-            url = (f'https://kararlarbilgibankasi.anayasa.gov.tr/BB/{rid}'
-                   if row.get('kararTipi') == 'BireyselBasvuru' else '')
-            title = (f"AYM {row.get('kararVerenBirimLabel', '')} — {row.get('basvuruAdi', '')} "
-                     f"(B.No: {row.get('basvuruNo', '')})")
-            stubs.append(LiveResult(
-                external_id=str(rid), url=url, title=title, snippet=summary[:300],
-                document=RawDocument(
-                    external_id=str(rid), url=url, title=title, full_text=summary, doc_type='decision',
-                    court_chamber=row.get('kararVerenBirimLabel', ''), esas_no=row.get('basvuruNo', ''),
-                    decision_date=_parse_iso_date(row.get('kararTarihi')),
-                ),
-            ))
+            meta = self._metadata(row)
+            # No document attached: the crawler fetches each decision's text.
+            stubs.append(LiveResult(external_id=str(rid), url=meta['url'], title=meta['title'],
+                                    snippet=meta['summary'][:300], metadata=meta))
         return ListPage(stubs, _has_more(rows, page, page_size, payload.get('total')))
+
+    def fetch_document(self, external_id: str, **kwargs) -> RawDocument | None:
+        """The full decision, from the search endpoint asked for this id.
+        None when the site has no text for it; SourceUnavailable (via
+        _post_json_strict) when the site itself fails, so the crawler
+        retries instead of writing the decision off."""
+        meta = kwargs.get('metadata') or {}
+        body = {'id': external_id, 'size': 1}
+        if meta.get('karar_tipi'):
+            body['kararTipi'] = meta['karar_tipi']
+        payload = _post_json_strict(f'{self.BASE_URL}/core/public/search', body)
+        rows = payload.get('data') or []
+        row = next((r for r in rows if str(r.get('id')) == str(external_id)), None)
+        if row is None:
+            return None
+        text = _word_html_to_text(row.get('icerik') or '')
+        if not text:
+            return None
+        full = self._metadata(row)
+        return RawDocument(
+            external_id=external_id, url=full['url'] or meta.get('url', ''), title=full['title'] or meta.get('title', ''),
+            full_text=text, doc_type='decision', court_chamber=full['court_chamber'], esas_no=full['esas_no'],
+            karar_no=full['karar_no'], decision_date=full['decision_date'],
+        )
 
     def live_search(self, query: str, filters: dict, *, limit: int = 5) -> list[LiveResult]:
         keywords = extract_keywords(query)
@@ -690,49 +754,21 @@ class AymAdapter(BaseSourceAdapter):
         payload = _post_json(f'{self.BASE_URL}/core/public/search', {'page': 0, 'size': self.SEARCH_WINDOW})
         if not payload:
             return []
-        rows = payload.get('data') or []
+        rows = [row for row in payload.get('data') or [] if row.get('id') is not None and row.get('kararTipi')]
 
         def score(row: dict) -> int:
-            haystack = f"{row.get('basvuruAdi', '')} {row.get('kararKonusu', '')}"
-            return keyword_score(haystack, keywords)
+            return keyword_score(f"{row.get('basvuruAdi', '')} {_strip_html(row.get('kararKonusu') or '')}", keywords)
 
-        scored = [(score(row), row) for row in rows]
-        scored = [(s, row) for s, row in scored if s > 0]
-        scored.sort(key=lambda pair: pair[0], reverse=True)
-
+        scored = sorted(((score(row), row) for row in rows), key=lambda pair: pair[0], reverse=True)
         results = []
-        for _, row in scored[:limit]:
-            rid = row.get('id')
-            if rid is None:
-                continue
-            results.append(LiveResult(
-                external_id=str(rid),
-                url=f"https://kararlarbilgibankasi.anayasa.gov.tr/BB/{rid}" if row.get('kararTipi') == 'BireyselBasvuru' else '',
-                title=f"AYM {row.get('kararVerenBirimLabel', '')} — {row.get('basvuruAdi', '')} (B.No: {row.get('basvuruNo', '')})",
-                snippet=(row.get('kararKonusu') or '')[:300],
-                metadata={
-                    'court_chamber': row.get('kararVerenBirimLabel', ''),
-                    'esas_no': row.get('basvuruNo', ''),
-                    'karar_no': '',
-                    'decision_date': _parse_iso_date(row.get('kararTarihi')),
-                    'summary': row.get('kararKonusu') or '',
-                },
-            ))
+        for points, row in scored[:limit]:
+            if points <= 0:
+                break
+            meta = self._metadata(row)
+            results.append(LiveResult(external_id=str(row['id']), url=meta['url'], title=meta['title'],
+                                      snippet=meta['summary'][:300], metadata=meta))
         return results
 
-    def fetch_document(self, external_id: str, **kwargs) -> RawDocument | None:
-        # No PDF text extraction in this pass — the summary captured during
-        # live_search (kararKonusu) is used as full_text by the caller
-        # instead of calling this. Kept for interface completeness.
-        meta = kwargs.get('metadata', {})
-        summary = meta.get('summary', '')
-        if not summary:
-            return None
-        return RawDocument(
-            external_id=external_id, url='', title='', full_text=summary, doc_type='decision',
-            court_chamber=meta.get('court_chamber', ''), esas_no=meta.get('esas_no', ''),
-            decision_date=meta.get('decision_date'),
-        )
 
 
 def _parse_iso_date(s: str | None) -> date | None:

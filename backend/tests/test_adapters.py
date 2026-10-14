@@ -223,25 +223,64 @@ def test_aym_search_with_only_stopwords_makes_no_request():
     assert AymAdapter().live_search('ve ile bir', {}) == []
 
 
-def test_aym_document_uses_the_summary_from_search():
-    doc = AymAdapter().fetch_document('abc', metadata={'summary': 'Başvuru, …', 'court_chamber': 'Genel Kurul'})
-    assert (doc.full_text, doc.court_chamber, doc.doc_type) == ('Başvuru, …', 'Genel Kurul', 'decision')
-    assert AymAdapter().fetch_document('abc', metadata={}) is None
+@respx.mock
+def test_aym_document_is_the_full_decision_fetched_by_id():
+    route = respx.post(f'{AymAdapter.BASE_URL}/core/public/search').mock(
+        return_value=httpx.Response(200, text=_fixture('aym_decision.json')),
+    )
+    doc = AymAdapter().fetch_document('196144a2-f2fa-d629-953f-a7e5e4d2d240', metadata={'karar_tipi': 'BireyselBasvuru'})
+
+    assert json.loads(route.calls.last.request.content) == {
+        'id': '196144a2-f2fa-d629-953f-a7e5e4d2d240', 'size': 1, 'kararTipi': 'BireyselBasvuru'}
+    assert doc.full_text.startswith('TÜRKİYE CUMHURİYETİ\n')
+    assert 'ELANUR GEMİCİ' in doc.full_text and '<' not in doc.full_text and '\r' not in doc.full_text
+    assert '\n\n\n' not in doc.full_text
+    assert (doc.esas_no, doc.court_chamber, str(doc.decision_date)) == ('2018/23070', 'Birinci Bölüm', '2022-10-06')
+    assert doc.title == 'AYM Birinci Bölüm — ELANUR GEMİCİ VE DİĞERLERİ (B.No: 2018/23070)'
 
 
 @respx.mock
-def test_aym_bulk_crawl_pages_the_archive_without_a_keyword():
-    payload = json.loads(_fixture('aym_search.json'))
-    payload['total'] = len(payload['data'])  # a one-page archive
-    route = respx.post(f'{AymAdapter.BASE_URL}/core/public/search').mock(
-        return_value=httpx.Response(200, json=payload),
+def test_aym_decision_without_text_is_none_and_a_failing_site_raises():
+    respx.post(f'{AymAdapter.BASE_URL}/core/public/search').mock(
+        side_effect=[httpx.Response(200, json={'total': 1, 'data': [{'id': 'x', 'kararTipi': 'NormDenetimi', 'icerik': ''}]}),
+                     httpx.Response(429)],
     )
-    docs = list(AymAdapter().bulk_crawl(None, max_pages=10, page_size=len(payload['data'])))
+    assert AymAdapter().fetch_document('x', metadata={'karar_tipi': 'NormDenetimi'}) is None
+    with pytest.raises(RateLimited):
+        AymAdapter().fetch_document('x', metadata={'karar_tipi': 'NormDenetimi'})
 
-    with_summary = [row for row in payload['data'] if row.get('kararKonusu')]
-    assert [d.external_id for d in docs] == [row['id'] for row in with_summary]
-    assert route.call_count == 1  # stopped at the reported total
-    assert all(d.full_text and d.doc_type == 'decision' for d in docs)
+
+def test_word_settings_and_comments_are_not_text():
+    raw = ('<!--[if gte mso 9]><xml><w:WordDocument><w:View>Print</w:View><w:Zoom>21</w:Zoom></w:WordDocument></xml>'
+           '<![endif]--><xml>false false</xml><p>ANAYASA MAHKEMESİ KARARI</p>')
+    assert _strip_html(raw) == 'ANAYASA MAHKEMESİ KARARI'
+
+
+def test_aym_norm_review_decisions_get_a_readable_title():
+    meta = AymAdapter._metadata({'id': 'n', 'kararTipi': 'NormDenetimi', 'esasNo': '2018/96', 'kararNo': '2023/222'})
+    assert (meta['title'], meta['court_chamber'], meta['karar_no']) == (
+        'AYM Norm Denetimi — E.2018/96 K.2023/222', 'Norm Denetimi', '2023/222')
+
+
+@respx.mock
+def test_aym_bulk_crawl_pages_the_archive_and_fetches_each_decision():
+    listing = json.loads(_fixture('aym_search.json'))
+    listing['total'] = len(listing['data'])  # a one-page archive
+
+    def answer(request):
+        body = json.loads(request.content)
+        if 'id' not in body:
+            return httpx.Response(200, json=listing)
+        row = next(r for r in listing['data'] if r['id'] == body['id'])
+        return httpx.Response(200, json={'total': 1, 'data': [{**row, 'icerik': f"<p>Karar metni {row['id']}</p>"}]})
+
+    route = respx.post(f'{AymAdapter.BASE_URL}/core/public/search').mock(side_effect=answer)
+    docs = list(AymAdapter().bulk_crawl(None, max_pages=10, page_size=len(listing['data'])))
+
+    expected = [row['id'] for row in listing['data'] if row.get('id') is not None and row.get('kararTipi')]
+    assert [d.external_id for d in docs] == expected
+    assert route.call_count == 1 + len(expected)   # one listing page, then one request per decision
+    assert all(d.full_text == f'Karar metni {d.external_id}' and d.doc_type == 'decision' for d in docs)
 
 
 # --- listing by unit (what the crawler drives) -------------------------------
@@ -343,14 +382,14 @@ def test_mevzuat_lists_a_whole_legislation_type_without_a_search_phrase():
 
 
 @respx.mock
-def test_aym_listing_rows_arrive_with_their_document():
+def test_aym_listing_rows_are_decisions_to_fetch():
     respx.post(f'{AymAdapter.BASE_URL}/core/public/search').mock(
         return_value=httpx.Response(200, text=_fixture('aym_search.json')),
     )
     listing = AymAdapter().list_page(CrawlUnit('all'), page=0, page_size=5)
     stub = listing.stubs[0]
-    assert stub.document is not None
-    assert stub.document.full_text and stub.document.title == stub.title
+    assert stub.document is None                        # the summary is not the decision
+    assert stub.metadata['karar_tipi'] and stub.metadata['title'] == stub.title
     assert listing.has_more is True
 
 
@@ -472,4 +511,11 @@ def test_aym_summaries_are_stored_as_text_not_html():
                               'kararTipi': 'BireyselBasvuru', 'basvuruNo': '2022/1', 'kararVerenBirimLabel': 'Birinci Bölüm'}],
     }))
     stub = AymAdapter().list_page(CrawlUnit('all'), 0, 10).stubs[0]
-    assert stub.document.full_text == 'Başvuru, mülkiyet hakkının ihlali iddiasına ilişkindir.'
+    assert stub.metadata['summary'] == 'Başvuru, mülkiyet hakkının ihlali iddiasına ilişkindir.'
+
+
+def test_word_html_keeps_paragraphs_and_joins_wrapped_lines():
+    from apps.search.adapters import _word_html_to_text
+
+    raw = '<p class=MsoNormal>Başvuru, yaşam\r\r\nhakkının ihlali</p>\r\n<p>&nbsp;</p><p>HÜKÜM</p><table><tr><td>A</td></tr></table>'
+    assert _word_html_to_text(raw) == 'Başvuru, yaşam hakkının ihlali\n\nHÜKÜM\nA'
