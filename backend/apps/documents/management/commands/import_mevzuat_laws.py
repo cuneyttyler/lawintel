@@ -199,7 +199,7 @@ class Command(BaseCommand):
         )
 
     # ---------------------------------------------------------------------
-    # HuggingFace import (parquet fallback)
+    # HuggingFace import (parquet fallback / primary for missing laws)
     # ---------------------------------------------------------------------
     def _import_from_hf(self, mevzuat_src: Source, limit: int, batch_size: int):
         import pyarrow as pa
@@ -216,18 +216,37 @@ class Command(BaseCommand):
 
         total_inserted = 0
         docs_batch: list[Document] = []
-        wanted = set(l.lower() for l in CORE_LAWS)
+        wanted_phrases = {
+            'Anayasa': ['Anayasa'],
+            'Türk Medeni Kanunu': ['Medeni Kanunu'],
+            'Türk Borçlar Kanunu': ['Borçlar Kanunu'],
+            'Türk Ticaret Kanunu': ['Ticaret Kanunu'],
+            'Türk Ceza Kanunu': ['Ceza Kanunu'],
+            'Ceza Muhakemesi Kanunu': ['Ceza Muhakemesi Kanunu'],
+            'Hukuk Muhakemeleri Kanunu': ['Hukuk Muhakemeleri Kanunu'],
+            'İş Kanunu': ['İş Kanunu'],
+        }
+        found: dict[str, bool] = {name: False for name in CORE_LAWS}
 
         for rel_path in parquet_files:
             if limit and total_inserted >= limit:
+                break
+            if all(found.values()):
+                self.stdout.write('All target laws found.')
                 break
             local_path = hf_hub_download(HF_REPO_ID, rel_path, repo_type='dataset')
             try:
                 pf = pq.ParquetFile(local_path)
                 for record_batch in pf.iter_batches(batch_size=batch_size):
+                    if limit and total_inserted >= limit:
+                        break
+                    if all(found.values()):
+                        break
                     rows = record_batch.to_pylist()
                     for row in rows:
                         if limit and total_inserted >= limit:
+                            break
+                        if all(found.values()):
                             break
                         title = str(row.get('title', '') or row.get('baslik', '') or '')
                         text = str(row.get('text', '') or row.get('metin', '') or '')
@@ -236,9 +255,18 @@ class Command(BaseCommand):
                         ).strip()
                         if not text or not ext_id:
                             continue
-                        # Only keep the core laws we want
-                        if not any(w in title.lower() for w in wanted):
+                        title_lower = title.lower()
+                        matched_law = None
+                        for law_name in CORE_LAWS:
+                            if found[law_name]:
+                                continue
+                            phrases = wanted_phrases.get(law_name, [law_name])
+                            if all(p.lower() in title_lower for p in phrases):
+                                matched_law = law_name
+                                break
+                        if not matched_law:
                             continue
+                        found[matched_law] = True
                         doc = Document(
                             source=mevzuat_src,
                             external_id=ext_id[:120],
@@ -252,9 +280,9 @@ class Command(BaseCommand):
                         )
                         docs_batch.append(doc)
                         if len(docs_batch) >= batch_size:
-                            created = self._bulk_create(docs_batch)
-                            total_inserted += len(created)
+                            total_inserted += self._bulk_create(docs_batch)
                             docs_batch.clear()
+                            self.stdout.write(f'  Imported {total_inserted} laws so far...')
             finally:
                 if os.path.exists(local_path):
                     try:
@@ -263,8 +291,13 @@ class Command(BaseCommand):
                         pass
 
         if docs_batch:
-            created = self._bulk_create(docs_batch)
-            total_inserted += len(created)
+            total_inserted += self._bulk_create(docs_batch)
+
+        not_found = [name for name, ok in found.items() if not ok]
+        if not_found:
+            self.stdout.write(
+                self.style.WARNING(f'Not found: {", ".join(not_found)}')
+            )
 
         self.stdout.write(
             self.style.SUCCESS(f'Done. Imported {total_inserted} legislation documents.')
