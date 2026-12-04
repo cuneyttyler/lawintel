@@ -13,4 +13,5 @@ urlpatterns = [
     path('uyap/', include('apps.uyap.urls')),
     path('practice/', include('apps.practice.urls')),
     path('ingestion/', include('apps.ingestion.urls')),
+    path('directory/', include('apps.directory.urls')),
 ]

@@ -41,6 +41,7 @@ INSTALLED_APPS = [
     'apps.uyap',
     'apps.practice',
     'apps.ingestion',
+    'apps.directory',
     'apps.api',
 ]
 
