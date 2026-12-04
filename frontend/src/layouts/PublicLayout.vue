@@ -6,7 +6,6 @@ const year = new Date().getFullYear()
 
 const links = [
   { to: '/fiyatlar', label: 'Planlar' },
-  { to: '/hesaplama', label: 'Hesaplama Araçları' },
   { to: '/yardim', label: 'Yardım' },
 ]
 </script>

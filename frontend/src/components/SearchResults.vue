@@ -14,6 +14,8 @@ const props = defineProps<{
   searched: boolean
   stage: SearchStage | null
   error: string
+  /** The free allowance is used up: offer a subscription. */
+  limitReached?: boolean
   /** False when there is no query text: there is nothing to ask the live sites for. */
   canSearchLive: boolean
 }>()
@@ -37,6 +39,22 @@ const noticeStyle = 'border-color: var(--color-border); background: var(--color-
     Aranıyor…
   </p>
 
+  <div
+    v-else-if="error && limitReached"
+    class="mx-auto my-8 max-w-xl rounded-xl border px-5 py-6 text-center"
+    style="border-color: var(--color-primary); background: var(--color-surface)"
+    role="alert"
+    data-testid="search-limit"
+  >
+    <p class="mb-3 text-sm font-medium">{{ error }}</p>
+    <router-link
+      to="/fiyatlar"
+      class="inline-block rounded-lg px-5 py-2 text-sm font-semibold"
+      style="background: var(--color-primary); color: var(--color-primary-contrast)"
+    >
+      Abone ol
+    </router-link>
+  </div>
   <p v-else-if="error" class="py-10 text-center text-sm" style="color: var(--color-danger)" role="alert">
     {{ error }}
   </p>

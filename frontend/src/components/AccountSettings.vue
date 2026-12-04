@@ -92,21 +92,24 @@ onMounted(async () => {
     v-if="usage" class="mb-6 rounded-xl border p-5"
     style="border-color: var(--color-border); background: var(--color-surface)" data-testid="usage"
   >
-    <h2 class="mb-1 text-sm font-semibold">Bu ayki kullanım</h2>
+    <h2 class="mb-1 text-sm font-semibold">Kullanım</h2>
     <p class="mb-3 text-xs" style="color: var(--color-text-muted)">
-      Haklarınız {{ formatDate(usage.renews_on) }} tarihinde yenilenir. Arama, kütüphane, dosyalar ve görevler sınırsızdır.
+      Günlük haklar her gece, aylık haklar {{ formatDate(usage.renews_on) }} tarihinde yenilenir.
       <router-link to="/fiyatlar" class="underline" style="color: var(--color-primary)">Planları karşılaştır</router-link>
     </p>
     <ul class="space-y-3 text-sm">
       <li v-for="item in usage.items" :key="item.kind" :data-testid="`usage-${item.kind}`">
         <div class="mb-1 flex justify-between gap-3">
-          <span>{{ item.label }}</span>
-          <span class="shrink-0" :style="item.limit !== null && item.used >= item.limit ? 'color: var(--color-danger)' : ''">
-            {{ item.limit === null ? `${item.used} · sınırsız` : `${item.used} / ${item.limit}` }}
+          <span>
+            {{ item.label }}
+            <span v-if="item.period === 'daily'" class="text-xs" style="color: var(--color-text-muted)">(günlük)</span>
+          </span>
+          <span class="shrink-0" :style="item.limit !== null && item.limit > 0 && item.used >= item.limit ? 'color: var(--color-danger)' : ''">
+            {{ item.limit === null ? `${item.used} · sınırsız` : item.limit === 0 ? 'Abonelere özel' : `${item.used} / ${item.limit}` }}
           </span>
         </div>
         <div
-          v-if="item.limit !== null" class="h-1.5 overflow-hidden rounded-full" style="background: var(--color-border)"
+          v-if="item.limit !== null && item.limit > 0" class="h-1.5 overflow-hidden rounded-full" style="background: var(--color-border)"
           role="progressbar" :aria-label="item.label" aria-valuemin="0" :aria-valuemax="item.limit" :aria-valuenow="item.used"
         >
           <div

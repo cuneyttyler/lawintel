@@ -404,16 +404,84 @@ class YargitayAdapter(BaseSourceAdapter):
         return ListPage(stubs, _has_more(rows, page, page_size, data.get('recordsTotal')))
 
     def live_search(self, query: str, filters: dict, *, limit: int = 5) -> list[LiveResult]:
-        payload = _post_json(
-            f'{self.BASE_URL}/aramalist',
-            {'data': {'arananKelime': query, 'pageSize': limit, 'pageNumber': 1}},
+        # EmsalAdapter subclasses YargitayAdapter with its own BASE_URL.
+        if self.source_key != 'tr-yargitay':
+            payload = _post_json(
+                f'{self.BASE_URL}/aramalist',
+                {'data': {'arananKelime': query, 'pageSize': limit, 'pageNumber': 1}},
+            )
+            if not payload:
+                return []
+            rows = ((payload.get('data') or {}).get('data')) or []
+            return [stub for stub in (self._stub(row) for row in rows) if stub is not None]
+
+        search_q = query
+        if len(query.split()) > 3:
+            kws = extract_keywords(query)
+            if kws:
+                search_q = ' '.join(kws[:4])
+        resp = _get(
+            'https://karararama-services.yargitay.gov.tr/api/kararlar',
+            params={'searchText': search_q, 'size': limit, 'page': 0},
         )
-        if not payload:
+        if resp is None:
             return []
-        rows = ((payload.get('data') or {}).get('data')) or []
-        return [stub for stub in (self._stub(row) for row in rows) if stub is not None]
+        try:
+            rows = resp.json().get('content') or []
+        except ValueError:
+            return []
+        results = []
+        for row in rows:
+            rid = row.get('id')
+            if not rid:
+                continue
+            chamber = row.get('daireAdi') or row.get('daire') or ''
+            esas_no = f"{row.get('dosyaYil', '')}/{row.get('dosyaSira', '')}".strip('/')
+            karar_no = f"{row.get('kararYil', '')}/{row.get('kararSira', '')}".strip('/')
+            results.append(LiveResult(
+                external_id=str(rid),
+                url=f'{self.BASE_URL}/karar/{rid}',
+                title=f"Yargıtay {chamber} E.{esas_no} K.{karar_no}".strip(),
+                snippet=row.get('davaTuruTitle') or '',
+                metadata={
+                    'court_chamber': chamber,
+                    'esas_no': esas_no,
+                    'karar_no': karar_no,
+                    'decision_date': _parse_iso_date(row.get('kararTarihi')),
+                    'finality': row.get('ustKararTuruTitle') or '',
+                },
+            ))
+        return results
 
     def fetch_document(self, external_id: str, **kwargs) -> RawDocument | None:
+        if self.source_key == 'tr-yargitay':
+            resp = _get(f'https://karararama-services.yargitay.gov.tr/api/kararlar/karar/{external_id}')
+            if resp is None:
+                return None
+            try:
+                data = resp.json()
+            except ValueError:
+                return None
+            html = data.get('kvtcontent') or ''
+            if not html:
+                return None
+            text = _word_html_to_text(html)
+            if not text:
+                return None
+            chamber = data.get('daireAdi') or ''
+            esas_no = f"{data.get('dosyaYil', '')}/{data.get('dosyaSira', '')}".strip('/')
+            karar_no = f"{data.get('kararYil', '')}/{data.get('kararSira', '')}".strip('/')
+            return RawDocument(
+                external_id=str(external_id),
+                url=f'{self.BASE_URL}/karar/{external_id}',
+                title=f"Yargıtay {chamber} E.{esas_no} K.{karar_no}".strip(),
+                full_text=text,
+                doc_type='decision',
+                court_chamber=chamber,
+                esas_no=esas_no,
+                karar_no=karar_no,
+                decision_date=_parse_iso_date(data.get('kararTarihi')),
+            )
         resp = _get(f'{self.BASE_URL}/getDokuman', params={'id': external_id})
         if resp is None:
             return None
@@ -499,35 +567,45 @@ class DanistayAdapter(BaseSourceAdapter):
         return ListPage(stubs, _has_more(rows, page, page_size, data.get('recordsTotal')))
 
     def live_search(self, query: str, filters: dict, *, limit: int = 5) -> list[LiveResult]:
-        # OR across extracted keywords, not one exact phrase of the whole
-        # question — a natural-language query wrapped whole as an exact
-        # phrase (andKelimeler=['"<full question>"']) almost never matches;
-        # individual-keyword OR gives real recall, ranked afterward by
-        # apps.search.text.keyword_score like every other candidate.
         keywords = extract_keywords(query) or [query]
         payload = _post_json(
-            f'{self.BASE_URL}/aramalist',
-            {'data': {'andKelimeler': [], 'orKelimeler': [f'"{kw}"' for kw in keywords],
-                      'pageSize': limit, 'pageNumber': 1}},
+            'https://bedesten.adalet.gov.tr/emsal-karar/getEmsalKarar',
+            {
+                'data': {
+                    'itemTypeList': ['DANISTAYKARAR'],
+                    'andKelimeler': [],
+                    'orKelimeler': keywords,
+                    'notKelimeler': [],
+                    'pageSize': limit,
+                }
+            },
+            extra_headers={
+                'Origin': 'https://karararama.danistay.gov.tr',
+                'Referer': 'https://karararama.danistay.gov.tr/',
+                'AdaletCurrentPath': '/',
+            },
         )
         if not payload:
             return []
-        rows = ((payload.get('data') or {}).get('data')) or []
+        rows = ((payload.get('data') or {}).get('emsalKararList')) or []
         results = []
         for row in rows:
-            rid = row.get('id')
+            rid = row.get('documentId') or row.get('id')
             if rid is None:
                 continue
+            chamber = row.get('birimAdi') or row.get('daireKurul') or ''
+            esas_no = row.get('esasNo') or ''
+            karar_no = row.get('kararNo') or ''
             results.append(LiveResult(
                 external_id=str(rid),
                 url=f'{self.BASE_URL}/getDokuman?id={rid}',
-                title=f"Danıştay {row.get('daireKurul', '')} E.{row.get('esasNo', '')} K.{row.get('kararNo', '')}",
-                snippet='',
+                title=f"Danıştay {chamber} E.{esas_no} K.{karar_no}".strip(),
+                snippet=row.get('kesinlesmeDurumu') or '',
                 metadata={
-                    'court_chamber': row.get('daireKurul', ''),
-                    'esas_no': row.get('esasNo', ''),
-                    'karar_no': row.get('kararNo', ''),
-                    'decision_date': _parse_tr_date(row.get('kararTarihi')),
+                    'court_chamber': chamber,
+                    'esas_no': esas_no,
+                    'karar_no': karar_no,
+                    'decision_date': _parse_tr_date(row.get('kararTarihiStr') or row.get('kararTarihi')),
                     'search_query': query,
                 },
             ))
@@ -766,22 +844,20 @@ class AymAdapter(BaseSourceAdapter):
         )
 
     def live_search(self, query: str, filters: dict, *, limit: int = 5) -> list[LiveResult]:
-        keywords = extract_keywords(query)
-        if not keywords:
-            return []
-        payload = _post_json(f'{self.BASE_URL}/core/public/search', {'page': 0, 'size': self.SEARCH_WINDOW})
+        search_q = query
+        if len(query.split()) > 3:
+            kws = extract_keywords(query)
+            if kws:
+                search_q = ' '.join(kws[:4])
+        payload = _post_json(
+            f'{self.BASE_URL}/core/public/search',
+            {'query': search_q, 'page': 1, 'size': limit, 'sort': 'yayinTarihi', 'order': 'desc'},
+        )
         if not payload:
             return []
         rows = [row for row in payload.get('data') or [] if row.get('id') is not None and row.get('kararTipi')]
-
-        def score(row: dict) -> int:
-            return keyword_score(f"{row.get('basvuruAdi', '')} {_strip_html(row.get('kararKonusu') or '')}", keywords)
-
-        scored = sorted(((score(row), row) for row in rows), key=lambda pair: pair[0], reverse=True)
         results = []
-        for points, row in scored[:limit]:
-            if points <= 0:
-                break
+        for row in rows[:limit]:
             meta = self._metadata(row)
             results.append(LiveResult(external_id=str(row['id']), url=meta['url'], title=meta['title'],
                                       snippet=meta['summary'][:300], metadata=meta))

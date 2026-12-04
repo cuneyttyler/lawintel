@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /admin
+Disallow: /ayarlar
+Disallow: /dosyalarim
+
+Sitemap: https://lawintel.net/sitemap.xml

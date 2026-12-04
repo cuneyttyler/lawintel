@@ -1,6 +1,9 @@
+﻿import re
+
 from django.conf import settings
 from django.core.cache import cache
 from django.db.models import QuerySet
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from pgvector.django import CosineDistance
 from apps.accounts import plans
@@ -14,7 +17,7 @@ from rest_framework.views import APIView
 
 from apps.search.retrieval import HEAVY_FIELDS, attach_text, dedup_by_content_hash, search_pipeline
 
-from .models import Document
+from .models import CitationLink, Document, SearchHistory
 from .serializers import DocumentDetailSerializer, DocumentListSerializer
 from .summaries import NoProviderConfigured, summarize
 
@@ -117,6 +120,31 @@ def _flags(result: dict) -> dict:
     return {key: result[key] for key in ('fallback', 'live_search', 'live_added', 'semantic', 'more_available')}
 
 
+def _record_search_history(request, params, result_count: int) -> None:
+    if not getattr(request, 'user', None) or not request.user.is_authenticated:
+        return
+    q = (params.get('q') or '').strip()
+    if not q:
+        return
+    kind = (
+        SearchHistory.Kind.MEVZUAT
+        if params.get('doc_type') == 'legislation'
+        else SearchHistory.Kind.KARAR
+    )
+    filters = {
+        k: params.get(k)
+        for k in ('source', 'court_chamber', 'norm_type', 'esas_no', 'karar_no', 'sort')
+        if params.get(k)
+    }
+    SearchHistory.objects.create(
+        user=request.user,
+        kind=kind,
+        query=q[:500],
+        filters=filters,
+        result_count=max(0, int(result_count or 0)),
+    )
+
+
 class DocumentSearchView(generics.ListAPIView):
     """Karar + mevzuat search as ordinary paginated JSON.
 
@@ -137,7 +165,7 @@ class DocumentSearchView(generics.ListAPIView):
     - `more_available`: more documents match than the result window holds.
     """
 
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.AllowAny]
     throttle_classes = [ScopedThrottle]
     throttle_scope = 'search'
     serializer_class = DocumentListSerializer
@@ -149,6 +177,7 @@ class DocumentSearchView(generics.ListAPIView):
         return ctx
 
     def get_queryset(self):
+        plans.charge_search(self.request, self.request.query_params)
         result = None
         for kind, payload in run_search(self.request.query_params):
             if kind == 'result':
@@ -164,6 +193,7 @@ class DocumentSearchView(generics.ListAPIView):
     def list(self, request, *args, **kwargs):
         response = super().list(request, *args, **kwargs)
         response.data.update(self.search_flags)
+        _record_search_history(request, request.query_params, response.data.get('count', 0))
         return response
 
 
@@ -176,12 +206,13 @@ class DocumentSearchStreamView(APIView):
     `page` (1-based) selects the page; `count` is the size of the whole
     result set and `num_pages` how many pages it makes."""
 
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.AllowAny]
     throttle_classes = [ScopedThrottle]
     throttle_scope = 'search'
 
     def get(self, request):
         params = request.query_params
+        plans.charge_search(request, params)
         try:
             page = max(1, int(params.get('page', '1')))
         except ValueError:
@@ -215,9 +246,214 @@ class DocumentSearchStreamView(APIView):
 
 
 class DocumentDetailView(generics.RetrieveAPIView):
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.AllowAny]
     serializer_class = DocumentDetailSerializer
     queryset = Document.objects.select_related('source').prefetch_related('articles', 'citations_out')
+
+    def get_object(self):
+        from django.core.cache import cache
+        from django.http import Http404
+
+        pk = self.kwargs['pk']
+        obj = self.get_queryset().filter(pk=pk).first()
+        if obj is not None:
+            return obj
+        cached = cache.get(f'live_doc:{pk}')
+        if cached is None:
+            raise Http404
+        return cached
+
+
+def _split_reference_chunks(text: str, chunk_size: int = 4500, max_chunks: int = 12) -> list[str]:
+    text = text.strip()
+    if not text:
+        return []
+    chunks: list[str] = []
+    start = 0
+    n = len(text)
+    while start < n and len(chunks) < max_chunks:
+        end = min(start + chunk_size, n)
+        if end < n:
+            nl = text.rfind('\n', start + chunk_size // 2, end)
+            if nl > start:
+                end = nl + 1
+        piece = text[start:end].strip()
+        if piece:
+            chunks.append(piece)
+        start = end
+    return chunks
+
+
+_CASE_NO_RE = re.compile(r'(\d{4})\s*/\s*(\d{1,7})')
+_ESAS_IN_TEXT_RE = re.compile(r'(?:E\.?|Esas)\s*(?:No)?\s*[:.]?\s*(\d{4})\s*/\s*(\d{1,7})', re.IGNORECASE)
+_KARAR_IN_TEXT_RE = re.compile(r'(?:K\.?|Karar)\s*(?:No)?\s*[:.]?\s*(\d{4})\s*/\s*(\d{1,7})', re.IGNORECASE)
+_LAW_NO_RE = re.compile(r'(\d{3,5})\s*say[ıi]l[ıi]')
+
+
+def _case_no(value: str, fallback_re=None, text: str = '') -> str:
+    """'2019 / 123' -> '2019/123', from the structured field or else the reference text."""
+    m = _CASE_NO_RE.search(value or '')
+    if not m and fallback_re is not None:
+        m = fallback_re.search(text or '')
+    return f'{m.group(1)}/{m.group(2)}' if m else ''
+
+
+def _find_decision(ref: dict, esas: str, karar: str) -> Document | None:
+    """Match a decision by its structured numbers; court narrows ties."""
+    if not (esas or karar):
+        return None
+    qs = Document.objects.filter(doc_type=Document.DocType.DECISION)
+    if esas:
+        qs = qs.filter(esas_no__iexact=esas)
+    if karar:
+        qs = qs.filter(karar_no__iexact=karar)
+    court = (ref.get('court') or '').strip()
+    if court:
+        narrowed = qs.filter(court_chamber__icontains=court)
+        if narrowed.exists():
+            qs = narrowed
+    if esas and karar:
+        return qs.first()
+    # One number alone is only trusted when it identifies a single document
+    # (or the court narrowed it to one).
+    candidates = list(qs[:2])
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _find_legislation(ref: dict, law_no: str) -> Document | None:
+    if not law_no:
+        return None
+    return (
+        Document.objects.filter(doc_type=Document.DocType.LEGISLATION, title__icontains=law_no).first()
+    )
+
+
+def _persist_document_references(doc: Document, refs: list[dict]) -> list[dict]:
+    """Ensure each extracted reference exists as a Document and is linked via CitationLink.
+
+    Matching order: structured fields (esas/karar no + court for decisions,
+    law number for legislation), then title, then content hash."""
+    from apps.search.text import compute_content_hash
+
+    out = []
+    for ref in refs:
+        query = (ref.get('query') or ref.get('text') or '').strip()
+        if not query:
+            continue
+        is_law = ref.get('type') == 'legislation'
+        doc_type = Document.DocType.LEGISLATION if is_law else Document.DocType.DECISION
+        text = str(ref.get('text', ''))
+        esas = karar = law_no = ''
+        if is_law:
+            law_no = (re.sub(r'\D', '', ref.get('law_no') or '') or
+                      (_LAW_NO_RE.search(text).group(1) if _LAW_NO_RE.search(text) else ''))
+        else:
+            esas = _case_no(ref.get('esas_no'), _ESAS_IN_TEXT_RE, text)
+            karar = _case_no(ref.get('karar_no'), _KARAR_IN_TEXT_RE, text)
+
+        key = f'{doc_type}:{law_no or ""}{esas}|{karar}' if (law_no or esas or karar) else f'{doc_type}:{query.lower()}'
+        chash = compute_content_hash(key)
+        target = (
+            (_find_legislation(ref, law_no) if is_law else _find_decision(ref, esas, karar))
+            or Document.objects.filter(title__iexact=query[:500], doc_type=doc_type).first()
+            or Document.objects.filter(content_hash=chash).first()
+        )
+        if target is None:
+            target = Document.objects.create(
+                source=doc.source,
+                external_id=f'ref:{chash[:40]}',
+                title=query[:500],
+                doc_type=doc_type,
+                court_chamber=(ref.get('court') or '')[:200] if not is_law else '',
+                esas_no=esas[:60],
+                karar_no=karar[:60],
+                content_hash=chash,
+            )
+        if target.pk != doc.pk:
+            CitationLink.objects.get_or_create(
+                from_document=doc,
+                to_document=target,
+                defaults={'citation_text': text[:255]},
+            )
+        out.append({**ref, 'document_id': str(target.id)})
+    return out
+
+
+class DocumentReferencesView(APIView):
+    """Extract clickable legal references (decisions & legislation) from a
+    document's text chunk-by-chunk using the active LLM, cached per chunk."""
+
+    permission_classes = [permissions.AllowAny]
+
+    def get(self, request, pk):
+        import json
+        import re
+        from django.core.cache import cache
+        from apps.rag import providers
+        from apps.rag.services import _active_provider
+
+        try:
+            chunk_idx = max(0, int(request.query_params.get('chunk', '0')))
+        except ValueError:
+            chunk_idx = 0
+
+        doc = Document.objects.filter(pk=pk).first() or cache.get(f'live_doc:{pk}')
+        if doc is None:
+            return Response({'detail': 'Not found.'}, status=404)
+
+        chunks = _split_reference_chunks(doc.full_text or '')
+        total_chunks = len(chunks)
+        if not chunks or chunk_idx >= total_chunks:
+            return Response({'references': [], 'chunk': chunk_idx, 'total_chunks': total_chunks})
+
+        cache_key = f'doc_refs:{pk}:{chunk_idx}'
+        cached_refs = cache.get(cache_key)
+        if cached_refs is not None:
+            return Response({'references': cached_refs, 'chunk': chunk_idx, 'total_chunks': total_chunks})
+
+        prov = _active_provider()
+        if prov is None:
+            return Response({'references': [], 'chunk': chunk_idx, 'total_chunks': total_chunks})
+
+        provider_name, api_key, model = prov
+        system = (
+            'Sen bir Türk hukuk metni analiz asistanısın. Verilen karar metnindeki '
+            'tüm kanun/mevzuat atıflarını ve mahkeme/savcılık/daire karar referanslarını '
+            'SADECE geçerli bir JSON dizisi olarak döndür. Başka hiçbir açıklama yazma.\n'
+            'Format: [{"text": "metinde geçen birebir ifade", "type": "decision" veya "legislation", '
+            '"query": "arama için kısa sorgu", "court": "mahkeme/daire adı veya boş", '
+            '"esas_no": "2019/123 gibi veya boş", "karar_no": "2020/456 gibi veya boş", '
+            '"law_no": "kanun numarası (ör. 6098) veya boş", "article": "madde numarası veya boş"}]\n'
+            'Bilinmeyen alanları boş string bırak.\n'
+            'En fazla 15 referans döndür.'
+        )
+        try:
+            raw = providers.complete(
+                provider_name, api_key, model, system,
+                [{'role': 'user', 'content': chunks[chunk_idx]}],
+            )
+            match = re.search(r'\[.*\]', raw, re.DOTALL)
+            refs = json.loads(match.group(0)) if match else []
+            if not isinstance(refs, list):
+                refs = []
+            cleaned = [
+                {
+                    'text': str(r.get('text', '')).strip(),
+                    'type': 'legislation' if r.get('type') == 'legislation' else 'decision',
+                    'query': str(r.get('query') or r.get('text') or '').strip(),
+                    **{k: str(r.get(k) or '').strip()[:120] for k in ('court', 'esas_no', 'karar_no', 'law_no', 'article')},
+                }
+                for r in refs
+                if isinstance(r, dict) and r.get('text')
+            ]
+        except Exception:
+            cleaned = []
+
+        if cleaned and isinstance(doc, Document):
+            cleaned = _persist_document_references(doc, cleaned)
+
+        cache.set(cache_key, cleaned, timeout=1800)
+        return Response({'references': cleaned, 'chunk': chunk_idx, 'total_chunks': total_chunks})
 
 
 def _summary_payload(document) -> dict:
@@ -233,16 +469,27 @@ def _summary_payload(document) -> dict:
 class DocumentSummaryView(APIView):
     """POST /documents/<id>/summary/ — the document's AI summary, generated
     now if it does not have one yet (one model call per document, ever).
-    Generating one counts against the asker's allowance; reading one that
-    exists does not. 503 when no AI provider is configured or the provider
-    fails."""
+    A paid feature: 402 `subscription_required` for anyone not subscribed,
+    signed in or not. Generating one counts against the subscriber's
+    allowance; reading one that exists does not. 503 when no AI provider is
+    configured or the provider fails.
 
-    permission_classes = [permissions.IsAuthenticated]
+    A document found by a live search is not stored until someone with a
+    subscription asks for its summary; then it is kept, summary included."""
+
+    permission_classes = [permissions.AllowAny]
     throttle_classes = [ScopedThrottle]
     throttle_scope = 'ai'
 
     def post(self, request, pk):
-        document = get_object_or_404(Document, pk=pk)
+        if not plans.is_subscribed(request.user):
+            raise plans.SubscriptionRequired()
+        document = Document.objects.filter(pk=pk).first()
+        if document is None:
+            document = cache.get(f'live_doc:{pk}')
+            if document is None:
+                raise Http404
+            document.save()
         charged = document.summary_generated_at is None
         if charged:
             plans.consume(request.user, plans.AI_DOCUMENT)
@@ -262,7 +509,7 @@ class DocumentSimilarView(APIView):
     embedding is close to this one's, nearest first. `available` is false
     when this document has no embedding yet."""
 
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.AllowAny]
     LIMIT = 8
 
     def get(self, request, pk):
@@ -291,7 +538,7 @@ class ChamberListView(APIView):
     judicial-structure knowledge baked into the app. Empty/thin until the
     crawler has run for a given source."""
 
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.AllowAny]
 
     def get(self, request):
         source_key = request.query_params.get('source', '')
@@ -313,7 +560,7 @@ class NormTypeListView(APIView):
     §14.4) — sourced verbatim from mevzuat.gov.tr's own `mevzuatTurEnumString`
     field, same self-updating rationale as ChamberListView above."""
 
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.AllowAny]
 
     def get(self, request):
         cache_key = 'documents:norm-types'
@@ -325,3 +572,35 @@ class NormTypeListView(APIView):
             )
             cache.set(cache_key, norm_types, _OPTION_LIST_TTL)
         return Response({'norm_types': norm_types})
+
+
+class SearchHistoryView(APIView):
+    """Per-user search history separated into Karar Arama and Mevzuat Arama."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        kind = request.query_params.get('kind', '')
+        qs = SearchHistory.objects.filter(user=request.user)
+        if kind in (SearchHistory.Kind.KARAR, SearchHistory.Kind.MEVZUAT):
+            qs = qs.filter(kind=kind)
+        items = [
+            {
+                'id': str(item.id),
+                'kind': item.kind,
+                'query': item.query,
+                'filters': item.filters,
+                'result_count': item.result_count,
+                'created_at': item.created_at.isoformat(),
+            }
+            for item in qs[:100]
+        ]
+        return Response({'results': items})
+
+    def delete(self, request):
+        kind = request.query_params.get('kind', '')
+        qs = SearchHistory.objects.filter(user=request.user)
+        if kind in (SearchHistory.Kind.KARAR, SearchHistory.Kind.MEVZUAT):
+            qs = qs.filter(kind=kind)
+        deleted, _ = qs.delete()
+        return Response({'deleted': deleted})

@@ -37,7 +37,7 @@ def _stages(events):
 def unit(axis: int, lean: float = 0.0, toward: int = 1) -> list[float]:
     """A unit vector along `axis`, optionally tilted toward another axis:
     cosine distance to the pure axis is 1 - sqrt(1 - lean²)."""
-    v = [0.0] * 384
+    v = [0.0] * 1024
     v[axis] = math.sqrt(1 - lean ** 2)
     v[toward if toward != axis else axis + 1] = lean
     return v

@@ -1,0 +1,5 @@
+tr-danistay | Danıştay | type=Mahkeme Kararı | active=True | country=TR
+tr-emsal | Bölge Adliye ve İlk Derece Mahkemeleri (UYAP Emsal) | type=Mahkeme Kararı | active=True | country=TR
+tr-mevzuat | Mevzuat Bilgi Sistemi | type=Mevzuat | active=True | country=TR
+tr-aym | Anayasa Mahkemesi | type=Mahkeme Kararı | active=True | country=TR
+tr-yargitay | Yargıtay | type=Mahkeme Kararı | active=True | country=TR

@@ -34,3 +34,44 @@ class AdminLoginThrottleMiddleware:
                 except ValueError:
                     cache.set(key, 1, ADMIN_LOGIN_WINDOW)
         return self.get_response(request)
+
+
+class WebActivityMiddleware:
+    """Counts API interactions per day (access / search / ai chat) for the admin Kullanım tab."""
+
+    PREFIX = '/api/v1/'
+    SKIP = ('/api/v1/health', '/api/v1/auth/admin/', '/api/v1/auth/billing/paddle/webhook')
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        response = self.get_response(request)
+        try:
+            self._record(request, response)
+        except Exception:
+            pass  # analytics must never break a request
+        return response
+
+    def _record(self, request, response):
+        path = request.path
+        if not path.startswith(self.PREFIX) or path.startswith(self.SKIP) or response.status_code >= 500:
+            return
+        from django.db.models import F
+        from django.utils import timezone
+
+        from apps.accounts.models import WebActivityDaily
+
+        kinds = []
+        if request.method in ('GET', 'POST'):
+            kinds.append('access')
+        if request.method == 'GET' and path in (f'{self.PREFIX}documents/', f'{self.PREFIX}documents/search-stream/') \
+                and request.GET.get('q') and response.status_code < 400:
+            kinds.append('search')
+        if request.method == 'POST' and path.endswith('/ask_stream/') and response.status_code < 400:
+            kinds.append('chat')
+        today = timezone.localdate()
+        for kind in kinds:
+            row, created = WebActivityDaily.objects.get_or_create(date=today, kind=kind, defaults={'count': 1})
+            if not created:
+                WebActivityDaily.objects.filter(pk=row.pk).update(count=F('count') + 1)

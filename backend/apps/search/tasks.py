@@ -2,23 +2,37 @@ from celery import shared_task
 from django.conf import settings
 from django.db import connection
 
-from apps.documents.models import Document
+from apps.documents.models import Document, DocumentChunk
 
 # Any constant works; it only has to be the same in every worker.
 _EMBED_LOCK_KEY = 0x4C41575F454D42  # "LAW_EMB"
 
 
-@shared_task
-def embed_pending_documents(batch_size: int = 32, max_batches: int = 25) -> int:
-    """Computes embeddings for documents that do not have one yet, oldest
-    first. Scheduled every couple of minutes; the crawler never embeds
-    inline, so this backlog is the only path by which a document becomes
-    reachable by semantic search.
+def _chunk_document(title: str, full_text: str, chunk_size: int = 1200, max_chunks: int = 16) -> list[str]:
+    text = (full_text or '').strip()
+    if not text:
+        return [title.strip()] if title.strip() else []
+    chunks: list[str] = []
+    start = 0
+    n = len(text)
+    while start < n and len(chunks) < max_chunks:
+        end = min(start + chunk_size, n)
+        if end < n:
+            nl = text.rfind('\n', start + chunk_size // 2, end)
+            if nl > start:
+                end = nl + 1
+        piece = text[start:end].strip()
+        if piece:
+            prefix = f'{title}\n' if start == 0 and title else ''
+            chunks.append(f'{prefix}{piece}')
+        start = end
+    return chunks
 
-    A PostgreSQL advisory lock keeps two runs from embedding the same rows
-    when a run takes longer than the schedule interval. Returns the number
-    of documents embedded.
-    """
+
+@shared_task
+def embed_pending_documents(batch_size: int = 16, max_batches: int = 25) -> int:
+    """Computes chunked BAAI/bge-m3 embeddings for documents that do not have
+    one yet, oldest first."""
     if not settings.EMBEDDINGS_ENABLED:
         return 0
 
@@ -37,14 +51,34 @@ def embed_pending_documents(batch_size: int = 32, max_batches: int = 25) -> int:
             )
             if not docs:
                 break
-            vectors = embed_passages([f'{doc.title} {doc.full_text}'[:2000] for doc in docs])
-            for doc, vector in zip(docs, vectors):
-                doc.embedding = vector
-            Document.objects.bulk_update(docs, ['embedding'])
+            all_texts: list[str] = []
+            doc_slices: list[tuple[Document, list[str], int, int]] = []
+            for doc in docs:
+                chunks = _chunk_document(doc.title, doc.full_text)
+                start_idx = len(all_texts)
+                all_texts.extend(chunks)
+                doc_slices.append((doc, chunks, start_idx, len(all_texts)))
+
+            vectors = embed_passages(all_texts) if all_texts else []
+            chunk_objs: list[DocumentChunk] = []
+            for doc, chunks, start_idx, end_idx in doc_slices:
+                doc_vecs = vectors[start_idx:end_idx]
+                if doc_vecs:
+                    doc.embedding = doc_vecs[0]
+                    for idx, (ctext, vec) in enumerate(zip(chunks, doc_vecs)):
+                        chunk_objs.append(DocumentChunk(
+                            document=doc,
+                            chunk_index=idx,
+                            text=ctext,
+                            token_count=len(ctext.split()),
+                            embedding=vec,
+                        ))
+            DocumentChunk.objects.filter(document__in=docs).delete()
+            if chunk_objs:
+                DocumentChunk.objects.bulk_create(chunk_objs)
+            Document.objects.bulk_update([d for d in docs if d.embedding is not None], ['embedding'])
             done += len(docs)
         else:
-            # Used the whole budget and there may be more: carry straight on
-            # in a fresh task rather than waiting for the next schedule tick.
             if Document.objects.filter(embedding__isnull=True).exists():
                 embed_pending_documents.apply_async((batch_size, max_batches), countdown=1)
         return done

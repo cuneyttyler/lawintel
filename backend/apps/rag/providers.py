@@ -189,6 +189,16 @@ def _mistral_list_models(api_key: str) -> list[str]:
     return sorted(m['id'] for m in payload.get('data', []))
 
 
+def _openrouter_list_models(api_key: str) -> list[str]:
+    payload = _get_models('https://openrouter.ai/api/v1/models', headers={'Authorization': f'Bearer {api_key}'})
+    return sorted(m['id'] for m in payload.get('data', []))
+
+
+@_translate_transport_errors
+def _openrouter_stream_chat(api_key: str, model: str, system: str, messages: list[Message]) -> Iterator:
+    yield from _openai_style_stream('https://openrouter.ai/api/v1/chat/completions', api_key, model, system, messages)
+
+
 @_translate_transport_errors
 def _mistral_stream_chat(api_key: str, model: str, system: str, messages: list[Message]) -> Iterator:
     yield from _openai_style_stream('https://api.mistral.ai/v1/chat/completions', api_key, model, system, messages)
@@ -290,6 +300,7 @@ _LIST_MODELS = {
     'openai': _openai_list_models,
     'google': _google_list_models,
     'mistral': _mistral_list_models,
+    'openrouter': _openrouter_list_models,
 }
 
 _STREAM_CHAT = {
@@ -297,6 +308,7 @@ _STREAM_CHAT = {
     'openai': _openai_stream_chat,
     'google': _google_stream_chat,
     'mistral': _mistral_stream_chat,
+    'openrouter': _openrouter_stream_chat,
 }
 
 

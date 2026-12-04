@@ -19,12 +19,22 @@ watch(() => route.fullPath, () => (drawerOpen.value = false))
 // is about how often the extension syncs.
 let notificationTimer: ReturnType<typeof setInterval> | null = null
 onMounted(() => {
+  // Visitors who are not signed in have no notifications to check.
+  if (!auth.isAuthenticated) return
   notifications.refresh()
   notificationTimer = setInterval(notifications.refresh, 120_000)
 })
 onUnmounted(() => {
   if (notificationTimer) clearInterval(notificationTimer)
 })
+
+// The sidebar is a slim icon rail until opened; the choice is remembered.
+const COLLAPSED_KEY = 'lawintel_sidebar_collapsed'
+const collapsed = ref(localStorage.getItem(COLLAPSED_KEY) !== 'false')
+function toggleSidebar() {
+  collapsed.value = !collapsed.value
+  localStorage.setItem(COLLAPSED_KEY, String(collapsed.value))
+}
 
 const initials = computed(() => {
   const u = auth.user
@@ -40,20 +50,23 @@ const tierLabel = computed(() => {
 
 function onLogout() {
   auth.logout()
-  router.push('/login')
+  router.push('/arama')
 }
 
 const navItems = [
   { name: 'search', to: '/arama', label: 'Karar Arama', icon: '🔍' },
   { name: 'mevzuat-search', to: '/mevzuat', label: 'Mevzuat Arama', icon: '📖' },
   { name: 'chat', to: '/sohbet', label: 'AI Sohbet', icon: '💬' },
-  { name: 'matters', to: '/dosyalarim', label: 'Dosyalarım', icon: '🗂️', match: ['matters', 'matter-detail'] },
-  { name: 'uploads', to: '/belgelerim', label: 'Belgelerim', icon: '📄', match: ['uploads', 'upload-detail'] },
-  { name: 'drafts', to: '/dilekceler', label: 'Dilekçeler', icon: '✍️', match: ['drafts', 'draft-editor'] },
-  { name: 'library', to: '/kutuphane', label: 'Kütüphane', icon: '📚' },
-  { name: 'tasks', to: '/gorevler', label: 'Görevler', icon: '📅' },
+  { name: 'matters', to: '/dosyalarim', label: 'Dosyalarım', icon: '🗂️', match: ['matters', 'matter-detail'], private: true },
+  { name: 'uploads', to: '/belgelerim', label: 'Belgelerim', icon: '📄', match: ['uploads', 'upload-detail'], private: true },
+  { name: 'drafts', to: '/dilekceler', label: 'Dilekçeler', icon: '✍️', match: ['drafts', 'draft-editor'], private: true },
+  { name: 'library', to: '/kutuphane', label: 'Kütüphane', icon: '📚', private: true },
+  { name: 'tasks', to: '/gorevler', label: 'Görevler', icon: '📅', private: true },
   { name: 'calculators', to: '/hesaplama-araclari', label: 'Hesaplama Araçları', icon: '🧮' },
 ]
+
+// Pages that need an account are listed only for someone signed in.
+const visibleNavItems = computed(() => navItems.filter((item) => !item.private || auth.isAuthenticated))
 
 function isActive(item: (typeof navItems)[number], routeName: unknown) {
   return item.match ? item.match.includes(routeName as string) : routeName === item.name
@@ -104,13 +117,13 @@ const IDLE = 'color: var(--color-text)'
     <!-- Navigation: a drawer on phones, the sidebar from md up -->
     <aside
       id="app-navigation"
-      class="no-print fixed inset-y-0 left-0 z-40 w-64 shrink-0 flex-col border-r md:static md:z-auto md:flex md:w-60"
-      :class="drawerOpen ? 'flex' : 'hidden'"
+      class="no-print fixed inset-y-0 left-0 z-40 w-64 shrink-0 flex-col border-r transition-[width] md:static md:z-auto md:flex"
+      :class="[drawerOpen ? 'flex' : 'hidden', collapsed ? 'md:w-16' : 'md:w-60']"
       style="background: var(--color-surface); border-color: var(--color-border)"
     >
-      <div class="flex items-center gap-2 px-5 py-5">
+      <div class="flex items-center gap-2 px-5 py-5" :class="collapsed ? 'md:justify-center md:px-0' : ''">
         <span class="text-xl">⚖️</span>
-        <span class="text-lg font-semibold" style="color: var(--color-primary)">Hukuk Asistanı</span>
+        <span class="text-lg font-semibold" :class="collapsed ? 'md:hidden' : ''" style="color: var(--color-primary)">LawIntel</span>
         <button
           type="button" class="ml-auto px-2 text-lg md:hidden" aria-label="Menüyü kapat"
           @click="drawerOpen = false"
@@ -121,19 +134,48 @@ const IDLE = 'color: var(--color-text)'
 
       <nav class="flex-1 space-y-1 overflow-y-auto px-3">
         <router-link
-          v-for="item in navItems"
+          v-for="item in visibleNavItems"
           :key="item.name"
           :to="item.to"
           class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors"
+          :class="collapsed ? 'md:justify-center md:px-0' : ''"
           active-class="router-link-active-custom"
           :style="isActive(item, $route.name) ? ACTIVE : IDLE"
+          :title="item.label"
         >
           <span>{{ item.icon }}</span>
-          <span>{{ item.label }}</span>
+          <span :class="collapsed ? 'md:hidden' : ''">{{ item.label }}</span>
         </router-link>
       </nav>
 
-      <div class="border-t px-3 py-3" style="border-color: var(--color-border)">
+      <button
+        type="button"
+        class="no-print hidden items-center gap-3 border-t px-5 py-3 text-sm md:flex"
+        :class="collapsed ? 'md:justify-center md:px-0' : ''"
+        style="border-color: var(--color-border); color: var(--color-text-muted)"
+        :aria-label="collapsed ? 'Menüyü genişlet' : 'Menüyü daralt'"
+        :aria-expanded="!collapsed"
+        data-testid="sidebar-toggle"
+        @click="toggleSidebar"
+      >
+        <span>{{ collapsed ? '»' : '«' }}</span>
+        <span :class="collapsed ? 'md:hidden' : ''">Daralt</span>
+      </button>
+
+      <div class="border-t px-3 py-2" style="border-color: var(--color-border)">
+        <router-link
+          to="/about"
+          class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium"
+          :class="collapsed ? 'md:justify-center md:px-0' : ''"
+          :style="$route.name === 'about' ? ACTIVE : IDLE"
+          title="Hakkında"
+        >
+          <span>ℹ️</span>
+          <span :class="collapsed ? 'md:hidden' : ''">Hakkında</span>
+        </router-link>
+      </div>
+
+      <div v-if="auth.isAuthenticated" class="border-t px-3 py-3" style="border-color: var(--color-border)">
         <router-link
           v-if="auth.user?.is_staff"
           to="/admin"
@@ -141,7 +183,7 @@ const IDLE = 'color: var(--color-text)'
           :style="typeof $route.name === 'string' && $route.name.startsWith('admin-') ? ACTIVE : IDLE"
         >
           <span>🛠️</span>
-          <span>Admin Paneli</span>
+          <span :class="collapsed ? 'md:hidden' : ''">Admin Paneli</span>
         </router-link>
         <router-link
           to="/bildirimler"
@@ -149,9 +191,9 @@ const IDLE = 'color: var(--color-text)'
           :style="$route.name === 'notifications' ? ACTIVE : IDLE"
         >
           <span>🔔</span>
-          <span>Bildirimler</span>
+          <span :class="collapsed ? 'md:hidden' : ''">Bildirimler</span>
           <span
-            v-if="notifications.unread > 0"
+            v-if="notifications.unread > 0 && !collapsed"
             class="ml-auto rounded-full px-1.5 text-xs font-semibold"
             style="background: var(--color-danger); color: white"
             :aria-label="`${notifications.unread} okunmamış bildirim`"
@@ -165,24 +207,61 @@ const IDLE = 'color: var(--color-text)'
           :style="$route.name === 'settings' ? ACTIVE : IDLE"
         >
           <span>⚙️</span>
-          <span>Ayarlar</span>
+          <span :class="collapsed ? 'md:hidden' : ''">Ayarlar</span>
         </router-link>
       </div>
 
-      <div class="flex items-center gap-3 border-t px-4 py-4" style="border-color: var(--color-border)">
+      <div
+        v-if="!auth.isAuthenticated"
+        class="space-y-2 border-t px-3 py-4"
+        :class="collapsed ? 'md:hidden' : ''"
+        style="border-color: var(--color-border)"
+      >
+        <router-link
+          to="/register"
+          class="block rounded-lg px-3 py-2 text-center text-sm font-semibold"
+          style="background: var(--color-primary); color: var(--color-primary-contrast)"
+        >
+          Ücretsiz kayıt ol
+        </router-link>
+        <router-link to="/login" class="block text-center text-sm" style="color: var(--color-primary)">
+          Giriş yap
+        </router-link>
+        <router-link to="/about" class="block text-center text-xs" style="color: var(--color-text-muted)">
+          LawIntel hakkında
+        </router-link>
+      </div>
+      <router-link
+        v-if="!auth.isAuthenticated"
+        to="/login"
+        class="hidden border-t px-3 py-4 text-center text-lg"
+        :class="collapsed ? 'md:block' : ''"
+        style="border-color: var(--color-border)"
+        title="Giriş yap"
+      >
+        👤
+      </router-link>
+
+      <div
+        v-if="auth.isAuthenticated"
+        class="flex items-center gap-3 border-t px-4 py-4"
+        :class="collapsed ? 'md:justify-center md:px-0' : ''"
+        style="border-color: var(--color-border)"
+      >
         <div
           class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-semibold"
           style="background: var(--color-primary); color: var(--color-primary-contrast)"
         >
           {{ initials }}
         </div>
-        <div class="min-w-0 flex-1">
+        <div class="min-w-0 flex-1" :class="collapsed ? 'md:hidden' : ''">
           <div class="truncate text-sm font-medium">{{ auth.user?.email }}</div>
           <div class="text-xs" style="color: var(--color-text-muted)">{{ tierLabel }}</div>
         </div>
         <button
           title="Çıkış yap"
           class="rounded-md px-2 py-1 text-xs"
+          :class="collapsed ? 'md:hidden' : ''"
           style="color: var(--color-text-muted)"
           @click="onLogout"
         >

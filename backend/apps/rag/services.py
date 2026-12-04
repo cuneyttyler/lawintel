@@ -179,6 +179,8 @@ def _active_provider() -> tuple[str, str, str] | None:
     config = AIProviderConfig.objects.filter(is_active=True).first()
     if config is not None:
         return config.provider, config.get_api_key(), config.model
+    if settings.AI_LLM_PROVIDER == 'openrouter' and settings.OPENROUTER_API_KEY:
+        return 'openrouter', settings.OPENROUTER_API_KEY, settings.AI_LLM_MODEL or 'openai/gpt-4o-mini'
     if settings.ANTHROPIC_API_KEY:
         return 'anthropic', settings.ANTHROPIC_API_KEY, settings.ANTHROPIC_MODEL
     return None

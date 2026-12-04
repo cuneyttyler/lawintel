@@ -12,6 +12,8 @@ export const useAuthStore = defineStore('auth', () => {
   const error = ref<string | null>(null)
 
   const isAuthenticated = computed(() => !!user.value)
+  // The AI summary and the other paid features are for the paid plans.
+  const isSubscribed = computed(() => user.value?.tier === 'pro' || user.value?.tier === 'enterprise')
 
   async function init() {
     if (initialized.value) return
@@ -67,5 +69,5 @@ export const useAuthStore = defineStore('auth', () => {
     user.value = null
   }
 
-  return { user, isAuthenticated, initialized, loading, error, init, login, register, logout }
+  return { user, isAuthenticated, isSubscribed, initialized, loading, error, init, login, register, logout }
 })

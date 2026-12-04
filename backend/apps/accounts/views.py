@@ -200,9 +200,12 @@ class PlansView(APIView):
     def get(self, request):
         limits = getattr(settings, 'PLAN_LIMITS', None) or plans.DEFAULT_PLAN_LIMITS
         return Response({
-            'kinds': [{'kind': kind, 'label': label} for kind, label in plans.KIND_LABELS.items()],
+            'kinds': [
+                {'kind': kind, 'label': label, 'period': 'daily' if kind in plans.DAILY_KINDS else 'monthly'}
+                for kind, label in plans.KIND_LABELS.items()
+            ],
             'plans': [{'key': key, 'limits': {kind: limits[key].get(kind) for kind in plans.KIND_LABELS}}
-                      for key in ('free', 'pro', 'enterprise') if key in limits],
+                      for key in ('free', 'pro') if key in limits],
         })
 
 
@@ -233,3 +236,78 @@ class NotificationViewSet(mixins.ListModelMixin, viewsets.GenericViewSet):
     def read_all(self, request):
         updated = self.get_queryset().filter(read_at__isnull=True).update(read_at=timezone.now())
         return Response({'marked': updated})
+
+
+class PaddleCheckoutView(APIView):
+    """Create a Paddle checkout transaction for the authenticated user."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        from .paddle import create_checkout_transaction
+
+        price_id = request.data.get('price_id') or None
+        try:
+            result = create_checkout_transaction(request.user, price_id=price_id)
+        except ValueError as exc:
+            return Response({'detail': str(exc)}, status=503)
+        except Exception as exc:
+            return Response({'detail': f'Paddle error: {exc}'}, status=502)
+        return Response(result)
+
+
+class PaddleWebhookView(APIView):
+    """Receive and verify Paddle Billing webhooks."""
+
+    permission_classes = [permissions.AllowAny]
+
+    def post(self, request):
+        from .paddle import handle_webhook_event, verify_webhook_signature
+
+        sig = request.headers.get('Paddle-Signature', '')
+        if not verify_webhook_signature(request.body, sig):
+            return Response({'detail': 'Invalid signature.'}, status=403)
+        outcome = handle_webhook_event(request.data)
+        return Response({'status': outcome})
+
+
+class AdminUsageStatsView(APIView):
+    """Staff-only: users, searches, AI chats and web accesses (admin Kullanım tab)."""
+
+    permission_classes = [permissions.IsAdminUser]
+
+    def get(self, request):
+        from datetime import timedelta
+
+        from django.db.models import Sum
+
+        from .models import WebActivityDaily
+
+        User = get_user_model()
+        try:
+            days = min(90, max(1, int(request.query_params.get('days', '14'))))
+        except ValueError:
+            days = 14
+        today = timezone.localdate()
+        start = today - timedelta(days=days - 1)
+        rows = WebActivityDaily.objects.filter(date__gte=start)
+        series = {(r.date, r.kind): r.count for r in rows}
+        daily = [
+            {
+                'date': (start + timedelta(days=i)).isoformat(),
+                **{k: series.get((start + timedelta(days=i), k), 0) for k in ('access', 'search', 'chat')},
+            }
+            for i in range(days)
+        ]
+        totals = {
+            k: rows.filter(kind=k).aggregate(t=Sum('count'))['t'] or 0 for k in ('access', 'search', 'chat')
+        }
+        return Response({
+            'num_users': User.objects.count(),
+            'new_users': User.objects.filter(date_joined__date__gte=start).count(),
+            'verified_users': User.objects.filter(email_verified=True).count() if hasattr(User, 'email_verified') else None,
+            'days': days,
+            'totals': totals,
+            'today': next((d for d in daily if d['date'] == today.isoformat()), None),
+            'daily': daily,
+        })

@@ -66,6 +66,16 @@ _STOPWORDS = {
     'nedir', 'midir', 'mudur', 'nelerdir', 'peki', 'acaba', 'lutfen', 'hakkinda', 'ilgili',
     'yapabilir', 'yapabilirim', 'yapmali', 'yapmaliyim', 'olabilir', 'olmali', 'gerekir', 'gerekiyor',
     'edilir', 'edebilir', 'bunun', 'bunu', 'sunu', 'onun', 'bana', 'ben', 'biz', 'siz',
+    # Common legal boilerplate terms that appear in almost every decision
+    # but don't help distinguish the specific legal topic.
+    'durumunda', 'maddesinde', 'maddelerde', 'uyarinca', 'gore', 'itibariyle',
+    'kapsaminda', 'dair', 'iliskin', 'hakkinda', 'cevir', 'duzenleyen',
+    'duzenlenmis', 'uygulanmasi', 'uygulanmasina', 'getirilmis', 'ongorulen',
+    'karar', 'kararda', 'kararin', 'mahkeme', 'mahkemesince', 'dava',
+    'davaci', 'davali', 'itiraz', 'itirazina', 'temiz', 'sonuc', 'sonuclanmis',
+    'bulunmasi', 'bulunmamasi', 'gosterilmesi', 'gerekmesi', 'yukumluluk',
+    'yukumlulugu', 'sorumluluk', 'sorunlulugu', 'yasak', 'yasaklanmasi',
+    'izin', 'izni', 'ruhsat', 'lisans', 'onay', 'tahkim', 'arabuluculuk',
 }
 # No English stopwords: folded, "is" is the Turkish word "iş" (work), which
 # is about as far from noise as a legal query term gets.
@@ -132,3 +142,81 @@ def keyword_score(text: str, keywords: list[str]) -> int:
     # only the haystack needs folding here.
     haystack = normalize_turkish(text)
     return sum(haystack.count(kw) for kw in keywords)
+
+
+# --- LLM-based keyword extraction ---
+
+_KEYWORD_EXTRACTION_PROMPT = """Sen bir hukuki arama uzmanısın. Verilen doğal dil sorgusundan, hukuki veritabanında arama yapmak için en ilgili anahtar kelimeleri çıkar.
+
+Kurallar:
+1. Sadece hukuki konuyla ilgili TEKNİK TERİMLER ve SPESİFİK KAVRAMLAR seç
+2. Stop words, bağlaçlar, yaygın fiiller KESİNLİKLE KALDIR (ve, veya, ile, bir, bu, durumunda, hakkında, neden, nasıl, ne, nedir, mi, mu, gibi, göre, olan, olarak, kadar, ise, ya, yani)
+3. Çok genel hukuk terimlerini KALDIR (karar, mahkeme, dava, davacı, davalı, itiraz, sonuç, yükümlülük, sorumluluk, yasa, madde, kanun, anayasa)
+4. SORGUNUN ODAK KONUSUNU BELİRLEYEN spesifik terimleri KORU
+5. En fazla 8 anahtar kelime döndür, önem sırasına göre
+6. Çıktıyı SADECE JSON dizi formatında ver: ["kelime1", "kelime2", ...]
+
+Örnekler:
+
+SORGU: "web sitesinden para kazanma durumunda vergi ödenmemesi"
+ANAHTAR KELİMELER: ["web sitesi", "kazanç", "vergi", "vergi kaçırma", "gelir vergisi", "e-ticaret", "dijital gelir", "beyanname verme"]
+
+SORGU: "kiracı kira ödemediğinde ne yapmalıyım"
+ANAHTAR KELİMELER: ["kira sözleşmesi", "kira borcu", "tahliye", "icra", "tahliye davası", "kira bedeli", "teminat", "teslim"]
+
+SORGU: "işveren işçiyi nedenlerle işten çıkardı"
+ANAHTAR KELİMELER: ["işten çıkarma", "geçerli neden", "işçi hakları", "iş sözleşmesinin feshi", "işveren yetkisi", "iş hukuku", "tazminat", "işten çıkarma davası"]
+
+SORGU: "şirket kurmak için ne gerekir"
+ANAHTAR KELİMELER: ["şirket kuruluşu", "ticaret sicili", "sözleşme", "şirket türleri", "limited şirket", "anonim şirket", "kurucu", "sermaye"]
+
+SORGU: "{query}"
+ANAHTAR KELİMELER:"""
+
+
+def extract_keywords_llm(query: str, provider: str | None = None, api_key: str | None = None, model: str | None = None) -> list[str]:
+    """Extract precise search keywords from a natural language query using an LLM.
+    Falls back to rule-based extract_keywords if LLM is unavailable.
+    """
+    try:
+        from apps.rag.providers import complete
+        from apps.rag.services import _active_provider
+        
+        # Use provided or active provider
+        if provider is None or api_key is None or model is None:
+            active = _active_provider()
+            if active is None:
+                return extract_keywords(query)
+            provider, api_key, model = active
+        
+        prompt = _KEYWORD_EXTRACTION_PROMPT.format(query=query)
+        response = complete(provider, api_key, model, "", [{'role': 'user', 'content': prompt}]).strip()
+        
+        # Parse JSON array from response
+        import json
+        try:
+            keywords = json.loads(response)
+            if isinstance(keywords, list):
+                # Normalize and validate
+                normalized = []
+                seen = set()
+                for kw in keywords:
+                    if isinstance(kw, str):
+                        folded = normalize_turkish(kw)
+                        if folded and folded not in seen and len(folded) >= 2:
+                            seen.add(folded)
+                            normalized.append(folded)
+                if normalized:
+                    return normalized[:8]
+        except json.JSONDecodeError:
+            pass
+    except Exception:
+        pass
+    
+    # Fallback to rule-based extraction
+    return extract_keywords(query)
+
+
+# Backwards compatible alias - by default use rule-based for speed
+# LLM extraction can be enabled via settings or explicit call
+extract_keywords_for_search = extract_keywords

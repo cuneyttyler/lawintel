@@ -52,6 +52,7 @@ MIDDLEWARE = [
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'apps.api.middleware.AdminLoginThrottleMiddleware',
+    'apps.api.middleware.WebActivityMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
@@ -287,6 +288,20 @@ SEARCH_SEMANTIC_MAX_DISTANCE = float(os.environ.get('SEARCH_SEMANTIC_MAX_DISTANC
 SEARCH_SEMANTIC_ONLY = _env_flag('SEARCH_SEMANTIC_ONLY', True)
 SEARCH_SEMANTIC_ONLY_MAX_DISTANCE = float(os.environ.get('SEARCH_SEMANTIC_ONLY_MAX_DISTANCE', '0.16'))
 
+# Precision threshold for live search semantic re-ranking (cosine SIMILARITY).
+# Higher = stricter. 0.6 means vectors must be fairly aligned to pass.
+LIVE_SEARCH_PRECISION_SIMILARITY = float(os.environ.get('LIVE_SEARCH_PRECISION_SIMILARITY', '0.60'))
+
+# Minimum number of query keywords that must appear in a document for it to
+# be considered a valid match. Helps filter out documents that match only
+# generic terms like "vergi", "para", "durum".
+SEARCH_MIN_KEYWORD_OVERLAP = int(os.environ.get('SEARCH_MIN_KEYWORD_OVERLAP', '2'))
+
+# Minimum ratio of query keywords that must appear in a document.
+# Used alongside SEARCH_MIN_KEYWORD_OVERLAP: required = max(min_overlap, ceil(len(keywords) * ratio))
+# Default 0.5 = at least 50% of query keywords must match.
+SEARCH_MIN_KEYWORD_RATIO = float(os.environ.get('SEARCH_MIN_KEYWORD_RATIO', '0.5'))
+
 # How close (cosine distance between two documents' embeddings) a decision
 # must be to be listed as "similar". A first guess, to be tuned on the real
 # corpus like the other distance cutoffs above.
@@ -304,18 +319,21 @@ UPLOAD_EXTENSIONS = ('.pdf', '.docx', '.udf', '.txt')
 # Printed to the console unless a real backend is configured. Any SMTP
 # provider works: set EMAIL_BACKEND to django.core.mail.backends.smtp.EmailBackend
 # and the EMAIL_* variables.
-EMAIL_BACKEND = os.environ.get('EMAIL_BACKEND', 'django.core.mail.backends.console.EmailBackend')
-EMAIL_HOST = os.environ.get('EMAIL_HOST', '')
-EMAIL_PORT = int(os.environ.get('EMAIL_PORT', '587'))
-EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER', '')
-EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD', '')
+EMAIL_HOST = os.environ.get('EMAIL_HOST') or os.environ.get('SMTP_HOST', '')
+EMAIL_PORT = int(os.environ.get('EMAIL_PORT') or os.environ.get('SMTP_PORT', '587'))
+EMAIL_HOST_USER = os.environ.get('EMAIL_HOST_USER') or os.environ.get('SMTP_USER', '')
+EMAIL_HOST_PASSWORD = os.environ.get('EMAIL_HOST_PASSWORD') or os.environ.get('SMTP_PASS', '')
 EMAIL_USE_TLS = _env_flag('EMAIL_USE_TLS', True)
+EMAIL_BACKEND = os.environ.get(
+    'EMAIL_BACKEND',
+    'django.core.mail.backends.smtp.EmailBackend' if EMAIL_HOST else 'django.core.mail.backends.console.EmailBackend',
+)
 # Who is told when something needs attention: the daily operations digest
 # (apps.api.tasks) and Django's own error e-mails.
 ADMINS = [address.strip() for address in os.environ.get('ADMIN_EMAILS', '').split(',') if address.strip()]
-SERVER_EMAIL = os.environ.get('SERVER_EMAIL', os.environ.get('DEFAULT_FROM_EMAIL', 'root@localhost'))
-EMAIL_SUBJECT_PREFIX = '[Hukuk Asistanı] '
-DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', 'Hukuk Asistanı <no-reply@localhost>')
+SERVER_EMAIL = os.environ.get('SERVER_EMAIL', os.environ.get('DEFAULT_FROM_EMAIL', EMAIL_HOST_USER or 'root@localhost'))
+EMAIL_SUBJECT_PREFIX = '[LawIntel] '
+DEFAULT_FROM_EMAIL = os.environ.get('DEFAULT_FROM_EMAIL', f'LawIntel <{EMAIL_HOST_USER}>' if EMAIL_HOST_USER else 'LawIntel <no-reply@localhost>')
 # Where links in e-mails point.
 # When on, the AI features refuse an account whose address is unverified.
 # Off by default because it is only fair once e-mail is really delivered;
@@ -335,3 +353,6 @@ FRONTEND_URL = os.environ.get('FRONTEND_URL', 'http://localhost:5181').rstrip('/
 
 ANTHROPIC_API_KEY = os.environ.get('ANTHROPIC_API_KEY', '')
 ANTHROPIC_MODEL = os.environ.get('ANTHROPIC_MODEL', 'claude-sonnet-5-5')
+AI_LLM_PROVIDER = os.environ.get('AI_LLM_PROVIDER', '')
+OPENROUTER_API_KEY = os.environ.get('OPENROUTER_API_KEY', '')
+AI_LLM_MODEL = os.environ.get('AI_LLM_MODEL', '')

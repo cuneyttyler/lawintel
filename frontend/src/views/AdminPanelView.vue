@@ -2,6 +2,7 @@
 const tabs = [
   { name: 'admin-crawler', to: '/admin/crawler', label: 'Crawler' },
   { name: 'admin-llm', to: '/admin/llm', label: 'LLM Ayarları' },
+  { name: 'admin-usage', to: '/admin/usage', label: 'Kullanım' },
 ]
 </script>
 

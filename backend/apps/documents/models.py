@@ -9,8 +9,8 @@ from apps.jurisdictions.models import Source
 from apps.search.text import compute_content_hash, normalize_turkish
 
 
-# intfloat/multilingual-e5-small (apps.search.embeddings).
-EMBEDDING_DIMENSIONS = 384
+# BAAI/bge-m3 (apps.search.embeddings).
+EMBEDDING_DIMENSIONS = 1024
 
 
 class Document(models.Model):
@@ -159,10 +159,19 @@ class DocumentChunk(models.Model):
     chunk_index = models.PositiveIntegerField()
     text = models.TextField()
     token_count = models.PositiveIntegerField(default=0)
-    embedding = models.JSONField(null=True, blank=True)
+    embedding = VectorField(dimensions=EMBEDDING_DIMENSIONS, null=True, blank=True)
 
     class Meta:
         ordering = ['document', 'chunk_index']
+        indexes = [
+            HnswIndex(
+                name='chunk_embedding_hnsw',
+                fields=['embedding'],
+                m=16,
+                ef_construction=64,
+                opclasses=['vector_cosine_ops'],
+            ),
+        ]
 
     def __str__(self):
         return f'{self.document_id}#{self.chunk_index}'
@@ -184,3 +193,28 @@ class CitationLink(models.Model):
 
     def __str__(self):
         return f'{self.from_document_id} -> {self.to_document_id or self.to_article_id}'
+
+
+class SearchHistory(models.Model):
+    """Per-user search history for Karar Arama and Mevzuat Arama."""
+
+    class Kind(models.TextChoices):
+        KARAR = 'karar', 'Karar Arama'
+        MEVZUAT = 'mevzuat', 'Mevzuat Arama'
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey('accounts.User', on_delete=models.CASCADE, related_name='search_history')
+    kind = models.CharField(max_length=16, choices=Kind.choices, db_index=True)
+    query = models.CharField(max_length=500)
+    filters = models.JSONField(default=dict, blank=True)
+    result_count = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['user', 'kind', '-created_at']),
+        ]
+
+    def __str__(self):
+        return f'{self.user_id} [{self.kind}] {self.query[:50]}'

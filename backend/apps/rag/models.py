@@ -20,6 +20,7 @@ class AIProviderConfig(models.Model):
         OPENAI = 'openai', 'OpenAI'
         GOOGLE = 'google', 'Google (Gemini)'
         MISTRAL = 'mistral', 'Mistral AI'
+        OPENROUTER = 'openrouter', 'OpenRouter'
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     provider = models.CharField(max_length=20, choices=Provider.choices)
@@ -64,7 +65,11 @@ class ChatSession(models.Model):
     file for the contextual-chat mode (product.md §5.1); null means global chat."""
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='chat_sessions')
+    # Null for a conversation held without signing in (a few are free);
+    # such a session is reachable only by its unguessable id.
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='chat_sessions', null=True, blank=True,
+    )
     title = models.CharField(max_length=255, blank=True)
     scope_document = models.ForeignKey(
         'documents.Document', null=True, blank=True, on_delete=models.SET_NULL, related_name='+'

@@ -69,7 +69,7 @@ def llm(monkeypatch):
 
 
 def unit(axis: int, lean: float = 0.0) -> list[float]:
-    v = [0.0] * 384
+    v = [0.0] * 1024
     v[axis] = (1 - lean ** 2) ** 0.5
     v[axis + 1] = lean
     return v

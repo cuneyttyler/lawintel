@@ -211,7 +211,7 @@ def test_coverage_reports_each_sources_holdings(staff_client):
     yargitay = SourceFactory(key='tr-yargitay')
     DocumentFactory(source=yargitay, decision_date=date(2019, 5, 1), court_chamber='3. Hukuk Dairesi')
     DocumentFactory(source=yargitay, decision_date=date(2025, 2, 1), court_chamber='9. Hukuk Dairesi',
-                    embedding=[0.1] * 384)
+                    embedding=[0.1] * 1024)
     DocumentFactory(source=yargitay, decision_date=date(2022, 1, 1), court_chamber='9. Hukuk Dairesi')
     done = CrawlJob.objects.create(source=yargitay, mode='seed_keywords', status='done', finished_at=timezone.now())
     CrawlJob.objects.create(source=yargitay, mode='seed_keywords', status='error')

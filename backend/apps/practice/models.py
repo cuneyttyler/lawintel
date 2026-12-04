@@ -225,7 +225,7 @@ class UploadedDocument(models.Model):
     file = models.FileField(upload_to=_upload_path)
     full_text = models.TextField(blank=True)
     text_status = models.CharField(max_length=10, choices=TextStatus.choices, default=TextStatus.OK)
-    embedding = VectorField(dimensions=384, null=True, blank=True)
+    embedding = VectorField(dimensions=1024, null=True, blank=True)
     summary = models.TextField(blank=True)
     # [{'date': '14.03.2023', 'event': '...'}], as extracted by the model.
     chronology = models.JSONField(default=list, blank=True)

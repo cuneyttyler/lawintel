@@ -42,7 +42,8 @@ const router = createRouter({
       component: () => import('@/layouts/PublicLayout.vue'),
       meta: { open: true },
       children: [
-        { path: '', name: 'landing', component: () => import('@/views/public/LandingView.vue') },
+        { path: '', redirect: { name: 'search' } },
+        { path: 'about', name: 'about', component: () => import('@/views/public/LandingView.vue') },
         { path: 'fiyatlar', name: 'pricing', component: () => import('@/views/public/PricingView.vue') },
         { path: 'yardim', name: 'help', component: () => import('@/views/public/HelpView.vue') },
         { path: 'hesaplama', name: 'public-calculators', component: () => import('@/views/CalculatorsView.vue') },
@@ -59,22 +60,31 @@ const router = createRouter({
           path: 'arama',
           name: 'search',
           component: () => import('@/views/SearchView.vue'),
+          meta: { open: true },
         },
         {
           path: 'mevzuat',
           name: 'mevzuat-search',
           component: () => import('@/views/MevzuatSearchView.vue'),
+          meta: { open: true },
+        },
+        {
+          path: 'arama-gecmisi',
+          name: 'search-history',
+          component: () => import('@/views/SearchHistoryView.vue'),
         },
         {
           path: 'karar/:id',
           name: 'document-detail',
           component: () => import('@/views/DocumentDetailView.vue'),
+          meta: { open: true },
           props: true,
         },
         {
           path: 'sohbet/:id?',
           name: 'chat',
           component: () => import('@/views/ChatView.vue'),
+          meta: { open: true },
           props: true,
         },
         {
@@ -124,6 +134,7 @@ const router = createRouter({
           path: 'hesaplama-araclari',
           name: 'calculators',
           component: () => import('@/views/CalculatorsView.vue'),
+          meta: { open: true },
         },
         {
           path: 'bildirimler',
@@ -151,6 +162,11 @@ const router = createRouter({
               name: 'admin-llm',
               component: () => import('@/views/admin/AdminLLMView.vue'),
             },
+            {
+              path: 'usage',
+              name: 'admin-usage',
+              component: () => import('@/views/admin/AdminUsageView.vue'),
+            },
           ],
         },
       ],
@@ -162,10 +178,6 @@ router.beforeEach(async (to) => {
   const auth = useAuthStore()
   await auth.init()
 
-  // Someone signed in who opens the site's front page wants the app.
-  if (to.name === 'landing' && auth.isAuthenticated) {
-    return { name: 'search' }
-  }
   if (to.meta.open) return true
   if (!to.meta.public && !auth.isAuthenticated) {
     return { name: 'login', query: { redirect: to.fullPath } }

@@ -549,10 +549,10 @@ def test_embedding_task_fills_in_missing_embeddings(settings, monkeypatch):
 
     def fake_embed(texts):
         seen.extend(texts)
-        return [[0.5] * 384 for _ in texts]
+        return [[0.5] * 1024 for _ in texts]
 
     monkeypatch.setattr('apps.search.embeddings.embed_passages', fake_embed)
-    had_one = DocumentFactory(embedding=[0.1] * 384)
+    had_one = DocumentFactory(embedding=[0.1] * 1024)
     for _ in range(5):
         DocumentFactory()
 
@@ -561,7 +561,7 @@ def test_embedding_task_fills_in_missing_embeddings(settings, monkeypatch):
     assert not Document.objects.filter(embedding__isnull=True).exists()
     had_one.refresh_from_db()
     assert had_one.embedding[0] == pytest.approx(0.1)  # untouched
-    assert len(Document.objects.exclude(id=had_one.id).first().embedding) == 384
+    assert len(Document.objects.exclude(id=had_one.id).first().embedding) == 1024
 
 
 def test_embedding_task_does_nothing_when_embeddings_are_switched_off(settings, monkeypatch):

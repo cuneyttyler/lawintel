@@ -2,8 +2,11 @@ from django.urls import path
 from rest_framework_simplejwt.views import TokenRefreshView
 
 from .views import (
+    AdminUsageStatsView,
     LoginView,
     MeView,
+    PaddleCheckoutView,
+    PaddleWebhookView,
     PasswordChangeView,
     PasswordResetConfirmView,
     PasswordResetRequestView,
@@ -26,4 +29,7 @@ urlpatterns = [
     path('password-reset/', PasswordResetRequestView.as_view(), name='auth-password-reset'),
     path('password-reset/confirm/', PasswordResetConfirmView.as_view(), name='auth-password-reset-confirm'),
     path('password-change/', PasswordChangeView.as_view(), name='auth-password-change'),
+    path('billing/paddle/checkout/', PaddleCheckoutView.as_view(), name='paddle-checkout'),
+    path('billing/paddle/webhook/', PaddleWebhookView.as_view(), name='paddle-webhook'),
+    path('admin/usage-stats/', AdminUsageStatsView.as_view(), name='admin-usage-stats'),
 ]

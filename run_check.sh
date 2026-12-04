@@ -1,0 +1,3 @@
+#!/bin/bash
+scp -i /tmp/lawintel_hetzner_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null /d/Dev/lawintel/check_health.py root@178.104.104.34:/tmp/check_health.py
+ssh -i /tmp/lawintel_hetzner_key -o ConnectTimeout=10 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -T root@178.104.104.34 "docker cp /tmp/check_health.py deploy-web-1:/tmp/ && docker exec deploy-web-1 python3 /tmp/check_health.py"

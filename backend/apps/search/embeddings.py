@@ -25,7 +25,7 @@ import concurrent.futures
 import functools
 import threading
 
-_MODEL_NAME = 'intfloat/multilingual-e5-small'
+_MODEL_NAME = 'BAAI/bge-m3'
 
 
 @functools.lru_cache(maxsize=1)
@@ -37,12 +37,12 @@ def _get_model():
 
 def embed_passage(text: str) -> list[float]:
     model = _get_model()
-    return model.encode(f'passage: {text}', normalize_embeddings=True).tolist()
+    return model.encode(text, normalize_embeddings=True).tolist()
 
 
 def embed_query(text: str) -> list[float]:
     model = _get_model()
-    return model.encode(f'query: {text}', normalize_embeddings=True).tolist()
+    return model.encode(text, normalize_embeddings=True).tolist()
 
 
 def embed_passages(texts: list[str]) -> list[list[float]]:
@@ -52,7 +52,7 @@ def embed_passages(texts: list[str]) -> list[list[float]]:
     exists to provide comes for free, and one batched encode is far faster
     than one call per document."""
     model = _get_model()
-    vectors = model.encode([f'passage: {text}' for text in texts], normalize_embeddings=True, batch_size=16)
+    vectors = model.encode(texts, normalize_embeddings=True, batch_size=8)
     return [vector.tolist() for vector in vectors]
 
 

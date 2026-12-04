@@ -4,6 +4,7 @@ import { onMounted, ref, watch } from 'vue'
 import { listChambers } from '@/api/documents'
 import { listSources } from '@/api/jurisdictions'
 import type { Source } from '@/api/types'
+import BrandMark from '@/components/BrandMark.vue'
 import SearchResults from '@/components/SearchResults.vue'
 import SourceFreshness from '@/components/SourceFreshness.vue'
 import { useDocumentSearch } from '@/composables/useDocumentSearch'
@@ -22,7 +23,7 @@ const sort = ref<'relevance' | 'newest'>('relevance')
 const sources = ref<Source[]>([])
 const chambers = ref<string[]>([])
 
-const { outcome, loading, searched, stage, error, search, goToPage, searchLive } = useDocumentSearch(() => ({
+const { outcome, loading, searched, stage, error, limitReached, cachedParams, search, goToPage, searchLive } = useDocumentSearch(() => ({
   q: query.value || undefined,
   doc_type: 'decision',
   source: sourceKey.value || undefined,
@@ -32,7 +33,18 @@ const { outcome, loading, searched, stage, error, search, goToPage, searchLive }
   esas_no: esasNo.value || undefined,
   karar_no: kararNo.value || undefined,
   sort: sort.value,
-}))
+}), 'decision')
+
+if (cachedParams) {
+  query.value = cachedParams.q ?? ''
+  sourceKey.value = cachedParams.source ?? ''
+  chamber.value = cachedParams.chamber ?? ''
+  dateFrom.value = cachedParams.date_from ?? ''
+  dateTo.value = cachedParams.date_to ?? ''
+  esasNo.value = cachedParams.esas_no ?? ''
+  kararNo.value = cachedParams.karar_no ?? ''
+  sort.value = cachedParams.sort ?? 'relevance'
+}
 
 async function loadSources() {
   try {
@@ -64,17 +76,19 @@ watch(sourceKey, () => {
 onMounted(() => {
   loadSources()
   loadChambers()
-  search()
 })
 </script>
 
 <template>
-  <div class="mx-auto max-w-4xl px-4 py-8 sm:px-6">
-    <h1 class="mb-1 text-2xl font-semibold">Karar Arama</h1>
+  <div
+    class="mx-auto max-w-4xl px-4 py-8 sm:px-6"
+    :class="{ 'flex min-h-[70vh] flex-col justify-center': !searched && !loading }"
+  >
+    <BrandMark class="mb-4 justify-center" />
+    <h1 class="mb-1 text-center text-2xl font-semibold">Karar Arama</h1>
     <p class="mb-6 text-sm" style="color: var(--color-text-muted)">
       Yargıtay, Danıştay, bölge adliye mahkemeleri ve Anayasa Mahkemesi kararları içinde arama yapın. Uyuşmazlığı
-      kendi cümlelerinizle de yazabilirsiniz. Tam ifade araması için sorgunuzu tırnak içine alın:
-      <code>"kira bedeli"</code>
+      kendi cümlelerinizle de yazabilirsiniz.
     </p>
 
     <form class="mb-6 space-y-3" @submit.prevent="search">
@@ -192,6 +206,7 @@ onMounted(() => {
       :searched="searched"
       :stage="stage"
       :error="error"
+      :limit-reached="limitReached"
       :can-search-live="!!query"
       @page="onPage"
       @live="searchLive"

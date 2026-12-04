@@ -69,6 +69,24 @@ class UsageCounter(models.Model):
         return f'{self.user} {self.period_start:%Y-%m} {self.kind}: {self.count}'
 
 
+class AnonymousUsage(models.Model):
+    """The same count as UsageCounter, for visitors who are not signed in:
+    kept per client address and calendar month (apps.accounts.plans)."""
+
+    ident = models.CharField(max_length=64)   # the client's IP address
+    period_start = models.DateField()
+    kind = models.CharField(max_length=30)
+    count = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['ident', 'period_start', 'kind'], name='anon_usage_one_row_per_ident_month_kind'),
+        ]
+
+    def __str__(self):
+        return f'{self.ident} {self.period_start:%Y-%m} {self.kind}: {self.count}'
+
+
 class Notification(models.Model):
     """Something the user should know happened while they were not looking:
     a new document in a synced file, a rescheduled hearing, a sync that has
@@ -95,3 +113,25 @@ class Notification(models.Model):
 
     def __str__(self):
         return self.title
+
+
+class WebActivityDaily(models.Model):
+    """Per-day counters of web interactions, shown in the admin panel's Kullanım tab."""
+
+    class Kind(models.TextChoices):
+        ACCESS = 'access', 'Web erişimi'
+        SEARCH = 'search', 'Arama'
+        CHAT = 'chat', 'AI sohbet'
+
+    date = models.DateField(db_index=True)
+    kind = models.CharField(max_length=16, choices=Kind.choices)
+    count = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['date', 'kind'], name='uniq_web_activity_date_kind'),
+        ]
+        ordering = ['-date', 'kind']
+
+    def __str__(self):
+        return f'{self.date} {self.kind}={self.count}'

@@ -36,9 +36,9 @@ from pgvector.django import CosineDistance
 from apps.documents.models import Document
 from apps.jurisdictions.models import Source
 
-from .adapters import ADAPTER_REGISTRY, LiveResult
+from .adapters import ADAPTER_REGISTRY, LiveResult, SourceUnavailable
 from .models import SearchMiss
-from .text import keyword_score, normalize_turkish, query_terms, root_of
+from .text import compute_content_hash, extract_keywords, keyword_score, normalize_turkish, query_terms, root_of
 
 # Wall-clock budgets for the live leg: each phase runs all sources
 # concurrently and gives up on stragglers, so one slow government site
@@ -206,17 +206,36 @@ def case_number_matches(qs, q: str) -> list[Document]:
 
 
 def semantic_search(qs, q: str, *, limit: int = VECTOR_CANDIDATES) -> list[Document]:
-    """Documents near the query by embedding, closest first, each tagged
-    with `.distance`. Only those within SEARCH_SEMANTIC_MAX_DISTANCE: every
-    query has a hundred nearest neighbours, and letting the unrelated ones
-    into the fusion would reward documents for merely existing. Empty when
-    embeddings are off or the model is not ready in time — search then
-    simply runs on the lexical leg."""
+    """Documents near the query by chunk-level BAAI/bge-m3 embedding (falling
+    back to Document.embedding if no chunks exist yet), closest first."""
+    from apps.documents.models import DocumentChunk
     from . import embeddings
 
     vector = embeddings.embed_query_within(q, settings.SEARCH_QUERY_EMBED_TIMEOUT)
     if vector is None:
         return []
+
+    chunk_hits = list(
+        DocumentChunk.objects.filter(document__in=qs, embedding__isnull=False)
+        .select_related('document', 'document__source', 'document__source__country')
+        .defer(*[f'document__{f}' for f in HEAVY_FIELDS])
+        .annotate(distance=CosineDistance('embedding', vector))
+        .order_by('distance')[:limit * 4]
+    )
+    if chunk_hits:
+        docs: list[Document] = []
+        seen: set = set()
+        for ch in chunk_hits:
+            if ch.distance > settings.SEARCH_SEMANTIC_MAX_DISTANCE:
+                continue
+            if ch.document_id not in seen:
+                seen.add(ch.document_id)
+                ch.document.distance = ch.distance
+                docs.append(ch.document)
+                if len(docs) >= limit:
+                    break
+        return docs
+
     nearest = (
         qs.filter(embedding__isnull=False)
         .select_related('source', 'source__country').defer(*HEAVY_FIELDS)
@@ -240,27 +259,71 @@ def fuse(*ranked_lists: list[Document], limit: int) -> list[Document]:
     return [by_id[doc_id] for doc_id in ordered[:limit]]
 
 
-def local_search(qs, q: str, *, limit: int | None = None) -> dict:
-    """Both legs over our own index. `found` is what decides whether the
-    live sites are consulted: a lexical match, or a semantic match close
-    enough to stand on its own. Semantic neighbours alone are not evidence
-    that we hold anything relevant — every query has nearest neighbours."""
+def local_search(qs, q: str, *, limit: int | None = None, precision_rerank: bool = False) -> dict:
+    """Database-only vector similarity search (plus exact esas/karar number
+    lookup). No keyword-based lexical fallback."""
     limit = limit or RESULT_WINDOW
     exact = case_number_matches(qs, q)
-    lexical, has_all_terms = lexical_search(qs, q, limit=limit)
-    semantic = semantic_search(qs, q) if (lexical or settings.SEARCH_SEMANTIC_ONLY) else []
+    semantic = semantic_search(qs, q, limit=limit)
+    exact_ids = {d.id for d in exact}
+    documents = exact + [d for d in semantic if d.id not in exact_ids]
+    return {
+        'documents': documents[:limit],
+        'found': bool(documents),
+        'has_all_terms': bool(documents),
+        'semantic': bool(semantic),
+        'more_available': len(semantic) >= limit,
+    }
 
-    if lexical or exact:
-        documents = fuse(exact, lexical, semantic, limit=limit)
-        if exact:  # a number written out in the query is not a ranking question
-            exact_ids = {d.id for d in exact}
-            documents = exact + [d for d in documents if d.id not in exact_ids]
-        return {'documents': documents[:limit], 'found': True, 'has_all_terms': has_all_terms or bool(exact),
-                'semantic': bool(semantic), 'more_available': len(lexical) >= limit}
 
-    close = [d for d in semantic if d.distance <= settings.SEARCH_SEMANTIC_ONLY_MAX_DISTANCE]
-    return {'documents': close[:limit], 'found': bool(close), 'has_all_terms': False,
-            'semantic': bool(close), 'more_available': False}
+def precision_rerank_documents(query: str, documents: list[Document], limit: int) -> list[Document]:
+    """Use LLM to precisely re-rank and filter documents for relevance.
+    Broad recall → precise LLM filtering.
+    """
+    try:
+        from apps.rag.providers import complete
+        from apps.rag.services import _active_provider
+        
+        active = _active_provider()
+        if active is None:
+            return documents[:limit]
+        
+        provider, api_key, model = active
+        
+        # Build prompt with document summaries
+        doc_summaries = []
+        for i, doc in enumerate(documents[:50]):  # Limit to top 50 for token budget
+            text_preview = (doc.full_text or '')[:800]
+            doc_summaries.append(f"{i+1}. [{doc.source_name}] {doc.title}\n    {text_preview}...")
+        
+        prompt = f"""Kullanıcı sorgusu: "{query}"
+
+Aşağıdaki hukuki kararlar arasından, sorguyla GERÇEKLE İLGİLİ olanları seç. İlgisiz kararları ELE.
+
+Her karar için: İLGİLİ / İLGİSİZ + 1 cümlelik neden.
+
+Kararlar:
+{chr(10).join(doc_summaries)}
+
+ÇIKTI FORMATI (sadece numaralar, virgülle ayrılmış):
+İLGİLİ: 1, 3, 7, 12
+İLGİSİZ: 2, 4, 5, 6, 8, 9, 10, 11"""
+
+        response = complete(provider, api_key, model, "", [{'role': 'user', 'content': prompt}]).strip()
+        
+        # Parse relevant indices
+        import re
+        relevant_match = re.search(r'İLGİLİ\s*:\s*([\d,\s]+)', response)
+        if relevant_match:
+            indices = [int(x.strip()) - 1 for x in relevant_match.group(1).split(',') if x.strip().isdigit()]
+            relevant_docs = [documents[i] for i in indices if 0 <= i < len(documents)]
+            if relevant_docs:
+                return relevant_docs[:limit]
+    except Exception:
+        pass
+    
+    # Fallback
+    return documents[:limit]
 
 
 def record_miss(q: str, doc_type: str = '') -> None:
@@ -277,6 +340,33 @@ def record_miss(q: str, doc_type: str = '') -> None:
 
 def rank_by_keywords(documents, keywords: list[str]) -> list[Document]:
     return sorted(documents, key=lambda d: keyword_score(f'{d.title} {d.full_text}', keywords), reverse=True)
+
+
+def filter_by_keyword_overlap(documents, keywords: list[str], min_overlap: int | None = None, min_ratio: float | None = None) -> list[Document]:
+    """Filter documents that don't contain enough query keywords.
+    Uses Turkish-normalized matching. Helps eliminate false positives from
+    generic terms appearing in unrelated decisions.
+
+    Threshold is max(min_overlap, ceil(len(keywords) * min_ratio)).
+    Default: at least 2 keywords AND at least 50% of query keywords.
+    """
+    if not keywords:
+        return documents
+    if min_overlap is None:
+        min_overlap = getattr(settings, 'SEARCH_MIN_KEYWORD_OVERLAP', 2)
+    if min_ratio is None:
+        min_ratio = getattr(settings, 'SEARCH_MIN_KEYWORD_RATIO', 0.5)
+    # Calculate dynamic threshold
+    required = max(min_overlap, max(2, int(len(keywords) * min_ratio + 0.999)))
+    if required <= 0:
+        return documents
+    filtered = []
+    for doc in documents:
+        text = f'{doc.title} {doc.full_text or ""}'
+        overlap = sum(1 for kw in keywords if kw in normalize_turkish(text))
+        if overlap >= required:
+            filtered.append(doc)
+    return filtered
 
 
 def dedup_by_content_hash(documents) -> list[Document]:
@@ -444,25 +534,123 @@ def search_pipeline(qs, q: str, *, country: str | None = None, sort: str = 'rele
     yield ('progress', 'db')
     result.update(_local_results(qs, q, sort))
 
-    local_count = len(result['documents'])
-    if local_count == 0:
+    if len(result['documents']) == 0:
         record_miss(q, doc_type)
 
-    if settings.LIVE_SEARCH_ENABLED and (live or local_count < settings.SEARCH_MIN_LOCAL_RESULTS):
-        yield ('progress', 'live')
-        result['live_search'] = True
-        fetched = {d.id for d in live_search_and_ingest(q, country=country, limit=8)}
-        if fetched:
-            # What the sites return is not trusted to be relevant: for a
-            # query of several words they answer with loosely related or
-            # simply recent decisions. The fetched documents are in our
-            # index now, so the same search is run again and they appear
-            # only if they match, in the place their relevance gives them.
-            known = {d.id for d in result['documents']}
-            result.update(_local_results(qs, q, sort))
-            result['live_added'] = sum(1 for d in result['documents'] if d.id in fetched and d.id not in known)
-
     yield ('result', result)
+
+
+def live_search_in_memory(
+    query: str, *, country: str | None = None, doc_type: str | None = None, sort: str = 'relevance', limit: int = 15,
+) -> list[Document]:
+    """Query live adapters without persisting to the database, filter/score
+    with Turkish-normalized keyword analysis, and sort by relevance or date."""
+    if not settings.LIVE_SEARCH_ENABLED:
+        return []
+    sources = Source.objects.filter(is_active=True).select_related('country')
+    if country:
+        sources = sources.filter(country__code=country)
+    if doc_type == 'decision':
+        sources = sources.filter(source_type='court_decision')
+    elif doc_type == 'legislation':
+        sources = sources.filter(source_type='legislation')
+
+    keywords = extract_keywords(query)
+    scored: list[tuple[int, Document]] = []
+    seen_hashes: set[str] = set()
+
+    for source in sources:
+        adapter_cls = ADAPTER_REGISTRY.get(source.key)
+        if adapter_cls is None:
+            continue
+        adapter = adapter_cls()
+        try:
+            stubs = adapter.live_search(query, {}, limit=limit)
+        except SourceUnavailable:
+            continue
+        for stub in stubs:
+            meta = stub.metadata or {}
+            text = stub.snippet or ''
+            title = stub.title or ''
+            if not text and hasattr(adapter, 'fetch_document'):
+                try:
+                    raw = adapter.fetch_document(stub.external_id)
+                    if raw:
+                        text = raw.full_text or ''
+                        title = raw.title or title
+                except SourceUnavailable:
+                    pass
+            combined = f'{title}\n{text}'
+            points = keyword_score(combined, keywords) if keywords else 1
+            if points <= 0:
+                continue
+            chash = compute_content_hash(combined)
+            if chash in seen_hashes:
+                continue
+            seen_hashes.add(chash)
+            doc = Document(
+                source=source,
+                external_id=stub.external_id,
+                url=stub.url,
+                title=title,
+                full_text=text,
+                doc_type=doc_type or ('legislation' if source.source_type == 'legislation' else 'decision'),
+                court_chamber=meta.get('court_chamber', ''),
+                esas_no=meta.get('esas_no', ''),
+                karar_no=meta.get('karar_no', ''),
+                decision_date=meta.get('decision_date'),
+                content_hash=chash,
+            )
+            scored.append((points, doc))
+
+    if not scored:
+        return []
+
+    # Stage 2 — Precision: vector-based filtering & re-ranking (best-effort;
+    # falls back to keyword score if the embedding model is unavailable).
+    from .embeddings import cosine_similarity, embed_passages, embed_query_within
+
+    q_vec = embed_query_within(query, timeout=3.0)
+    if q_vec is not None:
+        try:
+            passages = [f'{d.title}\n{(d.full_text or "")[:1500]}' for _, d in scored]
+            d_vecs = embed_passages(passages)
+            with_sim = [(cosine_similarity(q_vec, dv), pts, d) for (pts, d), dv in zip(scored, d_vecs)]
+            # Keep candidates above semantic threshold (falling back to all if too few pass).
+            # Use configurable precision threshold instead of hardcoded 0.25.
+            precision_threshold = getattr(settings, 'LIVE_SEARCH_PRECISION_SIMILARITY', 0.60)
+            filtered = [item for item in with_sim if item[0] >= precision_threshold]
+            if len(filtered) >= min(5, len(with_sim)):
+                with_sim = filtered
+            if sort == 'newest':
+                from datetime import date as _date
+                with_sim.sort(key=lambda item: item[2].decision_date or _date.min, reverse=True)
+            else:
+                with_sim.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            results = [item[2] for item in with_sim[:RESULT_WINDOW]]
+            # Precision: filter by minimum keyword overlap to reduce false positives
+            keywords = extract_keywords(query)
+            results = filter_by_keyword_overlap(results, keywords)
+            from django.core.cache import cache
+            for doc in results:
+                cache.set(f'live_doc:{doc.id}', doc, timeout=1800)
+            return results
+        except Exception:
+            pass
+
+    if sort == 'newest':
+        from datetime import date as _date
+        scored.sort(key=lambda pair: pair[1].decision_date or _date.min, reverse=True)
+    else:
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+    results = [doc for _, doc in scored[:RESULT_WINDOW]]
+    # Precision filter for fallback (no embeddings) path too
+    keywords = extract_keywords(query)
+    results = filter_by_keyword_overlap(results, keywords)
+    from django.core.cache import cache
+    for doc in results:
+        cache.set(f'live_doc:{doc.id}', doc, timeout=1800)
+    return results
 
 
 def _local_results(qs, q: str, sort: str) -> dict:
@@ -478,29 +666,17 @@ def _local_results(qs, q: str, sort: str) -> dict:
             _newest(qs.filter(search_vector=SearchQuery(phrase, config='simple', search_type='phrase')))
             .select_related('source', 'source__country').defer(*HEAVY_FIELDS)[:RESULT_WINDOW]
         ) if phrase else []
+        # Precision: filter by minimum keyword overlap even for phrase searches
+        keywords = extract_keywords(q)
+        documents = filter_by_keyword_overlap(documents, keywords)
         return {'documents': documents, 'fallback': False, 'semantic': False,
                 'more_available': len(documents) >= RESULT_WINDOW}
 
-    if sort == 'newest':
-        # Chronological order is the whole request: lexical matches only,
-        # all-terms matches if there are any, otherwise any-term matches.
-        queries = build_text_queries(q)
-        documents, fallback = [], False
-        if queries is not None:
-            all_terms, any_term = queries
-            base = _newest(qs.select_related('source', 'source__country').defer(*HEAVY_FIELDS))
-            documents = list(base.filter(search_vector=all_terms)[:RESULT_WINDOW])
-            if not documents:
-                documents = list(base.filter(search_vector=any_term)[:RESULT_WINDOW])
-                fallback = bool(documents)
-        exact = case_number_matches(qs, q)
-        if exact:
-            documents = exact + [d for d in documents if d.id not in {e.id for e in exact}]
-        return {'documents': documents, 'fallback': fallback, 'semantic': False,
-                'more_available': len(documents) >= RESULT_WINDOW}
-
     found = local_search(qs, q)
-    return {'documents': found['documents'], 'fallback': found['found'] and not found['has_all_terms'],
+    documents = found['documents']
+    if sort == 'newest':
+        documents = sorted(documents, key=lambda d: d.decision_date or date.min, reverse=True)
+    return {'documents': documents, 'fallback': False,
             'semantic': found['semantic'], 'more_available': found['more_available']}
 
 

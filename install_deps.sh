@@ -1,0 +1,2 @@
+#!/bin/bash
+ssh -i /tmp/lawintel_hetzner_key -o ConnectTimeout=10 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -T root@178.104.104.34 "docker exec --user root -e PYTHONPATH=/app deploy-web-1 pip install pandas huggingface-hub pyarrow"

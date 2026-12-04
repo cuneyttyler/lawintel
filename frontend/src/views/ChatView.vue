@@ -346,6 +346,12 @@ watch(
               <strong v-if="msg.content">Bu yanıt yarıda kesildi.</strong>
               {{ msg.error ?? '' }}
               <span v-if="msg.content">Eksik olabilir; soruyu yeniden sorabilirsiniz.</span>
+              <router-link
+                v-if="msg.error && msg.error.includes('abone olun')"
+                to="/fiyatlar" class="ml-1 font-semibold underline" data-testid="chat-subscribe"
+              >
+                Abone ol
+              </router-link>
             </div>
 
             <!-- References the answer makes that are not in its sources. -->

@@ -14,6 +14,7 @@ export interface User {
 export interface UsageItem {
   kind: string
   label: string
+  period?: 'daily' | 'monthly'
   used: number
   /** null: no limit on this plan. */
   limit: number | null
@@ -27,7 +28,7 @@ export interface Usage {
 }
 
 export interface PlanCatalogue {
-  kinds: { kind: string; label: string }[]
+  kinds: { kind: string; label: string; period?: 'daily' | 'monthly' }[]
   plans: { key: string; limits: Record<string, number | null> }[]
 }
 
@@ -79,6 +80,16 @@ export interface CitationLinkOut {
   to_article: string | null
   to_article_ref: string | null
   citation_text: string
+}
+
+/** LLM tarafından kararın metninden çıkarılmış, tıklanabilir bir atıf. */
+export interface DocumentReference {
+  /** Metinde geçen birebir ifade. */
+  text: string
+  /** 'decision' | 'legislation' */
+  type: 'decision' | 'legislation'
+  /** Arama sayfasına götürücek kısa sorgu. */
+  query: string
 }
 
 /** A document's AI-written summary. `summary_generated_at` is null until one has been made. */

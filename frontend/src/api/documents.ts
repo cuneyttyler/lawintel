@@ -1,5 +1,5 @@
 import client, { baseURL, getAccessToken } from './client'
-import type { DocumentDetail, DocumentListItem, DocumentSummary, Paginated } from './types'
+import type { DocumentDetail, DocumentListItem, DocumentSummary, Paginated, DocumentReference } from './types'
 
 export interface SearchParams {
   q?: string
@@ -47,7 +47,8 @@ export interface SearchOutcome {
 export interface SearchStreamHandlers {
   onProgress?: (stage: SearchStage) => void
   onResults?: (outcome: SearchOutcome) => void
-  onError?: (message: string) => void
+  /** `subscribe`: the free allowance is used up; the way on is a subscription. */
+  onError?: (message: string, info?: { subscribe?: boolean }) => void
 }
 
 interface SearchStreamEvent {
@@ -90,6 +91,17 @@ export async function streamSearch(params: SearchParams, handlers: SearchStreamH
     return
   }
 
+  if (res.status === 402) {
+    let detail = 'Ücretsiz arama hakkınız doldu. Sınırsız arama için abone olun.'
+    try {
+      const body = await res.json()
+      if (typeof body?.detail === 'string') detail = body.detail
+    } catch {
+      // not JSON: keep the default text
+    }
+    handlers.onError?.(detail, { subscribe: true })
+    return
+  }
   if (!res.ok || !res.body) {
     handlers.onError?.(res.status === 401 ? 'Oturumunuz sona erdi. Lütfen yeniden giriş yapın.' : 'Arama yapılamadı.')
     return
@@ -146,6 +158,15 @@ export async function summarizeDocument(id: string) {
 /** Documents close in meaning to this one. `available` is false while it has no embedding. */
 export async function listSimilarDocuments(id: string) {
   const res = await client.get<{ available: boolean; results: DocumentListItem[] }>(`/documents/${id}/similar/`)
+  return res.data
+}
+
+/** LLM tarafından çıkarılmış, metinde geçen atıfların listesi (önceki sayfada cache'li). */
+export async function getDocumentReferences(id: string, chunk = 0) {
+  const res = await client.get<{ references: DocumentReference[]; chunk: number; total_chunks: number }>(
+    `/documents/${id}/references/`,
+    { params: { chunk } },
+  )
   return res.data
 }
 

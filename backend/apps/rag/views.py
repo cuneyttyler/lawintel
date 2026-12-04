@@ -14,12 +14,22 @@ from .serializers import AIProviderConfigSerializer, ChatSessionDetailSerializer
 from .services import stream_answer
 
 
+def _own_sessions(request):
+    """The conversations this request may touch: a signed-in user's own, or,
+    for a visitor, the ownerless ones (a visitor knows a session by its id;
+    there is no list of them)."""
+    if request.user.is_authenticated:
+        return ChatSession.objects.filter(owner=request.user)
+    return ChatSession.objects.filter(owner__isnull=True)
+
+
 class ChatSessionViewSet(viewsets.ModelViewSet):
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.AllowAny]
     serializer_class = ChatSessionSerializer
 
     def get_queryset(self):
-        return ChatSession.objects.filter(owner=self.request.user)
+        qs = _own_sessions(self.request)
+        return qs.none() if self.action == 'list' and not self.request.user.is_authenticated else qs
 
     def get_serializer_class(self):
         if self.action == 'retrieve':
@@ -27,7 +37,7 @@ class ChatSessionViewSet(viewsets.ModelViewSet):
         return super().get_serializer_class()
 
     def perform_create(self, serializer):
-        serializer.save(owner=self.request.user)
+        serializer.save(owner=self.request.user if self.request.user.is_authenticated else None)
 
 
 
@@ -76,17 +86,19 @@ class ChatAskStreamView(APIView):
     before writing anything.
     """
 
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.AllowAny]
     throttle_classes = [ScopedThrottle]
     throttle_scope = 'ai'
 
     def post(self, request, session_id):
-        session = get_object_or_404(ChatSession, id=session_id, owner=request.user)
+        session = get_object_or_404(_own_sessions(request), id=session_id)
         question = (request.data.get('question') or '').strip()
         if not question:
             return Response({'detail': 'question alanı zorunludur.'}, status=400)
-        mode = request.data.get('mode') or request.user.default_response_mode
-        plans.consume(request.user, plans.CHAT)
+        mode = request.data.get('mode') or (
+            request.user.default_response_mode if request.user.is_authenticated else 'plain'
+        )
+        plans.consume_for_request(request, plans.CHAT)
 
         history = [
             {'role': m.role, 'content': m.content}
@@ -144,7 +156,7 @@ class ChatAskStreamView(APIView):
                 # generator is closed) with nothing stored yet.
                 save()
                 if not state['grounded'] and not (state['text'].strip() and not state['complete']):
-                    plans.refund(request.user, plans.CHAT)
+                    plans.refund_for_request(request, plans.CHAT)
             # Outside the `finally`: a generator that yields while being
             # closed raises RuntimeError. Only a still-connected client is told.
             if saved:

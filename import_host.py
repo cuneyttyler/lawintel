@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""
+Direct data import script - runs on the Hetzner server host (not inside Docker).
+Downloads parquet files using curl with HF token, then imports into Django via shell.
+"""
+
+import os
+import sys
+import django
+import subprocess
+from datetime import date
+
+os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'config.settings.production')
+django.setup()
+
+from django.db import transaction
+from apps.documents.models import Document
+from apps.jurisdictions.models import Source, Country, SourceType
+import pandas as pd
+
+SOURCE_MAP = {
+    'yargitay': 'tr-yargitay',
+    'danistay': 'tr-danistay',
+    'emsal': 'tr-emsal',
+    'aym_norm': 'tr-aym',
+    'aym_bb': 'tr-aym',
+}
+
+DOC_TYPE_MAP = {
+    'yargitay': 'decision',
+    'danistay': 'decision',
+    'emsal': 'decision',
+    'aym_norm': 'decision',
+    'aym_bb': 'decision',
+}
+
+SHARD_COUNTS = {
+    'yargitay': 17,
+    'danistay': 2,
+    'emsal': 9,
+    'aym_norm': 1,
+    'aym_bb': 1,
+}
+
+BASE_URL = "https://huggingface.co/datasets/Gyrevortex/turkish-court-decisions/resolve/main"
+HF_TOKEN = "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"
+
+def construct_title(court, esas_no, karar_no):
+    parts = []
+    if court: parts.append(court)
+    if esas_no: parts.append(f"E.{esas_no}")
+    if karar_no: parts.append(f"K.{karar_no}")
+    return " ".join(parts) if parts else "İsimsiz Karar"
+
+def get_or_create_sources():
+    tr_country, _ = Country.objects.get_or_create(
+        code='TR', defaults={'name': 'Türkiye', 'locale': 'tr-TR'}
+    )
+    decision_type, _ = SourceType.objects.get_or_create(
+        key='court_decision', defaults={'name': 'Mahkeme Kararı'}
+    )
+    sources = {}
+    for ds_source, source_key in SOURCE_MAP.items():
+        source, _ = Source.objects.get_or_create(
+            key=source_key,
+            defaults={
+                'country': tr_country,
+                'source_type': decision_type,
+                'name': source_key.replace('tr-', '').title(),
+                'is_active': True
+            }
+        )
+        sources[ds_source] = source
+    return sources
+
+def download_file(url, dest_path, max_retries=3):
+    for attempt in range(max_retries):
+        try:
+            result = subprocess.run(
+                ['curl', '-L', '-s', '-H', f'Authorization: Bearer {HF_TOKEN}',
+                 '-o', dest_path, url],
+                capture_output=True, text=True, timeout=300
+            )
+            if result.returncode == 0 and os.path.exists(dest_path) and os.path.getsize(dest_path) > 0:
+                return True
+        except Exception:
+            pass
+        import time
+        time.sleep(2 ** attempt)
+    return False
+
+def import_source(ds_source, sources, limit=None):
+    source = sources[ds_source]
+    doc_type = DOC_TYPE_MAP[ds_source]
+    num_shards = SHARD_COUNTS.get(ds_source, 1)
+    
+    print(f"Importing {ds_source} ({num_shards} shards)...")
+    
+    imported = 0
+    skipped = 0
+    errors = 0
+    
+    for shard_idx in range(num_shards):
+        shard_name = f"train-{shard_idx:05d}-of-{num_shards:05d}.parquet"
+        url = f"{BASE_URL}/data/{ds_source}/{shard_name}"
+        local_path = f"/tmp/{ds_source}_{shard_name}"
+        
+        print(f"  Downloading shard {shard_idx+1}/{num_shards}: {shard_name}")
+        
+        if not download_file(url, local_path):
+            print(f"  Failed to download {shard_name}")
+            continue
+        
+        print(f"  Downloaded {os.path.getsize(local_path)} bytes")
+        
+        try:
+            df = pd.read_parquet(local_path)
+        except Exception as e:
+            print(f"  Failed to read {shard_name}: {e}")
+            try: os.remove(local_path)
+            except: pass
+            continue
+        
+        batch = []
+        for _, row in df.iterrows():
+            if limit and imported >= limit:
+                break
+            
+            external_id = str(row.get('document_id', '')).strip()[:64]
+            if not external_id:
+                skipped += 1
+                continue
+            
+            if Document.objects.filter(source=source, external_id=external_id).exists():
+                skipped += 1
+                continue
+            
+            text = str(row.get('text', '')).strip()
+            if not text:
+                skipped += 1
+                continue
+            
+            esas_no = str(row.get('esas_no', '')).strip() if row.get('esas_no') else ''
+            karar_no = str(row.get('karar_no', '')).strip() if row.get('karar_no') else ''
+            karar_tarihi = str(row.get('karar_tarihi', '')).strip() if row.get('karar_tarihi') else ''
+            
+            decision_date = None
+            if karar_tarihi:
+                try:
+                    decision_date = date.fromisoformat(karar_tarihi.split('T')[0])
+                except ValueError:
+                    pass
+            
+            court = str(row.get('court', '')).strip()
+            title = construct_title(court, esas_no, karar_no)
+            
+            doc = Document(
+                source=source,
+                external_id=external_id,
+                url="",
+                title=title,
+                doc_type=doc_type,
+                court_chamber=court,
+                decision_date=decision_date,
+                esas_no=esas_no,
+                karar_no=karar_no,
+                full_text=text,
+            )
+            batch.append(doc)
+            imported += 1
+        
+        if batch:
+            try:
+                with transaction.atomic():
+                    Document.objects.bulk_create(batch, ignore_conflicts=True)
+            except Exception as e:
+                print(f"  Batch error: {e}")
+                errors += len(batch)
+        
+        print(f"  Shard {shard_idx+1}/{num_shards}: imported {imported} total")
+        
+        try: del df
+        except: pass
+        try: os.remove(local_path)
+        except: pass
+        
+        if limit and imported >= limit:
+            break
+    
+    print(f"{ds_source}: Total imported {imported}, skipped {skipped}, errors {errors}")
+    return imported
+
+def main():
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--source', type=str)
+    parser.add_argument('--limit', type=int)
+    parser.add_argument('--all', action='store_true')
+    args = parser.parse_args()
+    
+    sources = get_or_create_sources()
+    
+    if args.source:
+        sources_to_import = [args.source] if args.source in SOURCE_MAP else []
+    else:
+        sources_to_import = list(SOURCE_MAP.keys())
+    
+    total = 0
+    for ds_source in sources_to_import:
+        print(f"\n{'='*60}\nImporting {ds_source.upper()}...\n{'='*60}")
+        n = import_source(ds_source, sources, limit=args.limit)
+        total += n
+    
+    print(f"\nTOTAL IMPORTED: {total}")
+    return 0
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue'
 
 import { listNormTypes } from '@/api/documents'
+import BrandMark from '@/components/BrandMark.vue'
 import SearchResults from '@/components/SearchResults.vue'
 import SourceFreshness from '@/components/SourceFreshness.vue'
 import { useDocumentSearch } from '@/composables/useDocumentSearch'
@@ -15,12 +16,18 @@ const sort = ref<'relevance' | 'newest'>('relevance')
 
 const normTypes = ref<string[]>([])
 
-const { outcome, loading, searched, stage, error, search, goToPage, searchLive } = useDocumentSearch(() => ({
+const { outcome, loading, searched, stage, error, limitReached, cachedParams, search, goToPage, searchLive } = useDocumentSearch(() => ({
   q: query.value || undefined,
   doc_type: 'legislation',
   norm_type: normType.value || undefined,
   sort: sort.value,
-}))
+}), 'legislation')
+
+if (cachedParams) {
+  query.value = cachedParams.q ?? ''
+  normType.value = cachedParams.norm_type ?? ''
+  sort.value = cachedParams.sort ?? 'relevance'
+}
 
 async function loadNormTypes() {
   try {
@@ -37,13 +44,16 @@ async function onPage(page: number) {
 
 onMounted(() => {
   loadNormTypes()
-  search()
 })
 </script>
 
 <template>
-  <div class="mx-auto max-w-4xl px-4 py-8 sm:px-6">
-    <h1 class="mb-1 text-2xl font-semibold">Mevzuat Arama</h1>
+  <div
+    class="mx-auto max-w-4xl px-4 py-8 sm:px-6"
+    :class="{ 'flex min-h-[70vh] flex-col justify-center': !searched && !loading }"
+  >
+    <BrandMark class="mb-4 justify-center" />
+    <h1 class="mb-1 text-center text-2xl font-semibold">Mevzuat Arama</h1>
     <p class="mb-6 text-sm" style="color: var(--color-text-muted)">
       Kanun, KHK, tüzük, yönetmelik ve tebliğler içinde arama yapın (mevzuat.gov.tr, Resmi Gazete). Mevzuat,
       içtihada göre çok daha yavaş değişen ve merkezi olarak yayımlanan bir kaynak olduğu için AI Sohbet'in
@@ -110,6 +120,7 @@ onMounted(() => {
       :searched="searched"
       :stage="stage"
       :error="error"
+      :limit-reached="limitReached"
       :can-search-live="!!query"
       @page="onPage"
       @live="searchLive"
