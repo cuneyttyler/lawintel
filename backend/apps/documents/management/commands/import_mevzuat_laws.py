@@ -104,7 +104,19 @@ class Command(BaseCommand):
         from apps.search.adapters import CrawlUnit, MevzuatAdapter
 
         adapter = MevzuatAdapter()
-        wanted = {name.lower(): name for name in CORE_LAWS}
+        # Strict matching phrases: each law must have ALL its phrases in the title
+        # to be considered a match. This avoids false matches on common words
+        # like "Kanun" which appears in almost every law title.
+        LAW_MATCH_PHRASES = {
+            'Anayasa': ['Anayasa'],
+            'Türk Medeni Kanunu': ['Medeni Kanunu'],
+            'Türk Borçlar Kanunu': ['Borçlar Kanunu'],
+            'Türk Ticaret Kanunu': ['Ticaret Kanunu'],
+            'Türk Ceza Kanunu': ['Ceza Kanunu'],
+            'Ceza Muhakemesi Kanunu': ['Ceza Muhakemesi Kanunu'],
+            'Hukuk Muhakemeleri Kanunu': ['Hukuk Muhakemeleri Kanunu'],
+            'İş Kanunu': ['İş Kanunu'],
+        }
         found: dict[str, bool] = {name: False for name in CORE_LAWS}
         total_inserted = 0
         docs_batch: list[Document] = []
@@ -132,11 +144,9 @@ class Command(BaseCommand):
                 for law_name in CORE_LAWS:
                     if found[law_name]:
                         continue
-                    ln = law_name.lower()
-                    # Match if the law name appears as a substantial part of the title
-                    if ln in title_lower or any(
-                        w in title_lower for w in ln.split() if len(w) > 3
-                    ):
+                    phrases = LAW_MATCH_PHRASES.get(law_name, [law_name])
+                    # All phrases must appear in the title (case-insensitive)
+                    if all(p.lower() in title_lower for p in phrases):
                         matched_law = law_name
                         break
                 if not matched_law:
