@@ -101,65 +101,88 @@ class Command(BaseCommand):
     # Live import via MevzuatAdapter (mevzuat.gov.tr)
     # ---------------------------------------------------------------------
     def _import_from_live(self, mevzuat_src: Source, limit: int, batch_size: int):
-        from apps.search.adapters import MevzuatAdapter
+        from apps.search.adapters import CrawlUnit, MevzuatAdapter
 
         adapter = MevzuatAdapter()
+        wanted = {name.lower(): name for name in CORE_LAWS}
+        found: dict[str, bool] = {name: False for name in CORE_LAWS}
         total_inserted = 0
         docs_batch: list[Document] = []
 
-        for law_name in CORE_LAWS:
+        # mevzuat.gov.tr norm_type code 1 = Kanunlar (laws)
+        unit = CrawlUnit(kind='norm_type', value='1')
+        page = 0
+        page_size = 100
+
+        while True:
             if limit and total_inserted >= limit:
                 break
+            if all(found.values()):
+                self.stdout.write('All target laws found.')
+                break
 
-            self.stdout.write(f'Searching mevzuat.gov.tr for: {law_name}')
-            results = adapter.live_search(law_name, {}, limit=5)
+            self.stdout.write(f'Listing laws page {page + 1}...')
+            list_page = adapter.list_page(unit, page, page_size)
+            if not list_page.stubs:
+                break
 
-            if not results:
-                self.stdout.write(f'  No results for {law_name}')
-                continue
+            for stub in list_page.stubs:
+                title_lower = stub.title.lower()
+                matched_law = None
+                for law_name in CORE_LAWS:
+                    if found[law_name]:
+                        continue
+                    ln = law_name.lower()
+                    # Match if the law name appears as a substantial part of the title
+                    if ln in title_lower or any(
+                        w in title_lower for w in ln.split() if len(w) > 3
+                    ):
+                        matched_law = law_name
+                        break
+                if not matched_law:
+                    continue
 
-            # Pick the best match: title should contain the law name (or a
-            # substantial part of it). Skip if nothing reasonable matches.
-            best = None
-            for r in results:
-                rt = r.title.lower()
-                ln = law_name.lower()
-                # Accept if law name is in title, or title starts with key words
-                if ln in rt or any(w in rt for w in ln.split() if len(w) > 3):
-                    best = r
-                    break
-            if not best:
-                self.stdout.write(f'  No good match for {law_name} (closest: {results[0].title if results else "none"})')
-                continue
+                self.stdout.write(f'  Fetching: {stub.title} ({stub.external_id})')
+                raw = adapter.fetch_document(
+                    stub.external_id, metadata=stub.metadata
+                )
+                if not raw or not raw.full_text:
+                    self.stdout.write(f'  Skipped (no text): {stub.title}')
+                    continue
 
-            self.stdout.write(f'  Fetching: {best.title} ({best.external_id})')
-            raw = adapter.fetch_document(best.external_id, metadata=best.metadata)
-            if not raw or not raw.full_text:
-                self.stdout.write(f'  Skipped (no text): {best.title}')
-                continue
+                found[matched_law] = True
+                doc = Document(
+                    source=mevzuat_src,
+                    external_id=stub.external_id[:120],
+                    url=raw.url or '',
+                    title=raw.title or stub.title or matched_law,
+                    doc_type=Document.DocType.LEGISLATION,
+                    norm_type=raw.norm_type or stub.metadata.get('norm_type', 'Kanunlar'),
+                    full_text=raw.full_text,
+                    content_hash=compute_content_hash(raw.full_text),
+                    normalized_text=normalize_turkish(
+                        f'{(raw.title or stub.title or matched_law)} {raw.full_text}'
+                    ),
+                )
+                docs_batch.append(doc)
 
-            doc = Document(
-                source=mevzuat_src,
-                external_id=best.external_id[:120],
-                url=raw.url or '',
-                title=raw.title or best.title or law_name,
-                doc_type=Document.DocType.LEGISLATION,
-                norm_type=raw.norm_type or best.metadata.get('norm_type', 'Kanunlar'),
-                full_text=raw.full_text,
-                content_hash=compute_content_hash(raw.full_text),
-                normalized_text=normalize_turkish(
-                    f'{(raw.title or best.title or law_name)} {raw.full_text}'
-                ),
-            )
-            docs_batch.append(doc)
+                if len(docs_batch) >= batch_size:
+                    total_inserted += self._bulk_create(docs_batch)
+                    docs_batch.clear()
+                    self.stdout.write(f'  Imported {total_inserted} laws so far...')
 
-            if len(docs_batch) >= batch_size:
-                total_inserted += self._bulk_create(docs_batch)
-                docs_batch.clear()
-                self.stdout.write(f'  Imported {total_inserted} laws so far...')
+            if not list_page.has_more:
+                break
+            page += 1
 
         if docs_batch:
             total_inserted += self._bulk_create(docs_batch)
+
+        not_found = [name for name, ok in found.items() if not ok]
+        if not_found:
+            self.stdout.write(
+                self.style.WARNING(f'Not found: {", ".join(not_found)}')
+            )
 
         self.stdout.write(
             self.style.SUCCESS(f'Done. Imported {total_inserted} legislation documents.')
