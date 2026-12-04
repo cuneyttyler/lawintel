@@ -20,10 +20,14 @@ Bu form her kaynağın varsayılan taramasını başlatır: Anayasa Mahkemesi i�
       </select>
     </div>
     <div id="norm-type-select" style="margin-bottom: 10px; display: none;">
-      <label style="display: block; font-weight: 600; margin-bottom: 4px;">Mevzuat Türü (birden fazla seçilebilir — boşsa hepsi)</label>
+      <label style="display: block; font-weight: 600; margin-bottom: 4px;">Mevzuat Türü (birden fazla seçilebilir)</label>
+      <div style="margin-bottom: 6px;">
+        <button type="button" id="id_norm_select_all" style="padding: 4px 10px; font-size: 12px; margin-right: 6px;">Tümünü Seç</button>
+        <button type="button" id="id_norm_select_none" style="padding: 4px 10px; font-size: 12px;">Hiçbiri</button>
+      </div>
       <select name="norm_type_codes" id="id_norm_type_codes" multiple style="width: 100%; max-width: 700px; height: 120px;">
         {% for code, label in norm_type_choices %}
-          <option value="{{ code }}">{{ label }}</label>
+          <option value="{{ code }}">{{ label }}</option>
         {% endfor %}
       </select>
       <p style="color: #666; font-size: 12px; margin-top: 4px;">Seçim yapmazsanız kaynağın tüm mevzuat türleri taranır.</p>
@@ -50,12 +54,31 @@ Bu form her kaynağın varsayılan taramasını başlatır: Anayasa Mahkemesi i�
 (function(){
   var sourceSel = document.getElementById('id_source');
   var normDiv = document.getElementById('norm-type-select');
+  var normSel = document.getElementById('id_norm_type_codes');
+  var btnAll = document.getElementById('id_norm_select_all');
+  var btnNone = document.getElementById('id_norm_select_none');
+
   function update(){
     // mevzuat sources have key starting with 'tr-mevzuat'
     normDiv.style.display = (sourceSel.value.startsWith('tr-mevzuat')) ? 'block' : 'none';
   }
   sourceSel.addEventListener('change', update);
   update();
+
+  if (btnAll && normSel) {
+    btnAll.addEventListener('click', function(){
+      for (var i = 0; i < normSel.options.length; i++) {
+        normSel.options[i].selected = true;
+      }
+    });
+  }
+  if (btnNone && normSel) {
+    btnNone.addEventListener('click', function(){
+      for (var i = 0; i < normSel.options.length; i++) {
+        normSel.options[i].selected = false;
+      }
+    });
+  }
 })();
 </script>
 {{ block.super }}
