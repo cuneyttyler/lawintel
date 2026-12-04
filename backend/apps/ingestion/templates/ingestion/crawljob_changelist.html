@@ -13,15 +13,24 @@ Bu form her kaynağın varsayılan taramasını başlatır: Anayasa Mahkemesi i�
     {% csrf_token %}
     <div style="margin-bottom: 10px;">
       <label style="display: block; font-weight: 600; margin-bottom: 4px;">Kaynak</label>
-      <select name="source" required>
+      <select name="source" id="id_source" required>
         {% for s in crawl_sources %}
           <option value="{{ s.key }}">{{ s.name }} ({{ s.key }})</option>
         {% endfor %}
       </select>
     </div>
+    <div id="norm-type-select" style="margin-bottom: 10px; display: none;">
+      <label style="display: block; font-weight: 600; margin-bottom: 4px;">Mevzuat Türü (birden fazla seçilebilir — boşsa hepsi)</label>
+      <select name="norm_type_codes" id="id_norm_type_codes" multiple style="width: 100%; max-width: 700px; height: 120px;">
+        {% for code, label in norm_type_choices %}
+          <option value="{{ code }}">{{ label }}</label>
+        {% endfor %}
+      </select>
+      <p style="color: #666; font-size: 12px; margin-top: 4px;">Seçim yapmazsanız kaynağın tüm mevzuat türleri taranır.</p>
+    </div>
     <div style="margin-bottom: 10px;">
       <label style="display: block; font-weight: 600; margin-bottom: 4px;">
-        Anahtar kelimeler (virgülle ayrılmış — AYM için görmezden gelinir)
+        Anahtar kelimeler (virgülle ayrılmış — AYM ve mevzuat için görmezden gelinir)
       </label>
       <textarea name="seed_keywords" rows="3" style="width: 100%; max-width: 700px;"
         placeholder="{{ default_seed_keywords }}"></textarea>
@@ -37,5 +46,17 @@ Bu form her kaynağın varsayılan taramasını başlatır: Anayasa Mahkemesi i�
     <button type="submit" class="button default">Crawl Başlat</button>
   </form>
 </div>
+<script>
+(function(){
+  var sourceSel = document.getElementById('id_source');
+  var normDiv = document.getElementById('norm-type-select');
+  function update(){
+    // mevzuat sources have key starting with 'tr-mevzuat'
+    normDiv.style.display = (sourceSel.value.startsWith('tr-mevzuat')) ? 'block' : 'none';
+  }
+  sourceSel.addEventListener('change', update);
+  update();
+})();
+</script>
 {{ block.super }}
 {% endblock %}

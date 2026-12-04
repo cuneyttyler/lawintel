@@ -50,10 +50,12 @@ class CrawlJobAdmin(admin.ModelAdmin):
                 keywords = [k.strip() for k in raw_keywords.split(',') if k.strip()]
                 max_pages = max(1, min(int(request.POST.get('max_pages') or 5), 300))
                 page_size = max(1, min(int(request.POST.get('page_size') or 20), 100))
+                norm_type_codes = request.POST.getlist('norm_type_codes')
                 job = CrawlJob.objects.create(
                     source=source, mode=mode,
                     seed_keywords=keywords if mode == CrawlJob.Mode.SEED_KEYWORDS else [],
-                    max_pages=max_pages, page_size=page_size, requested_by=request.user,
+                    max_pages=max_pages, page_size=page_size,
+                    norm_type_codes=norm_type_codes, requested_by=request.user,
                 )
                 crawler.start_job(job)
         return redirect('admin:ingestion_crawljob_changelist')
@@ -62,4 +64,18 @@ class CrawlJobAdmin(admin.ModelAdmin):
         extra_context = extra_context or {}
         extra_context['crawl_sources'] = Source.objects.filter(is_active=True).order_by('key')
         extra_context['default_seed_keywords'] = ', '.join(DEFAULT_SEED_KEYWORDS)
+        norm_choices = []
+        for source in extra_context['crawl_sources']:
+            adapter_cls = ADAPTER_REGISTRY.get(source.key)
+            if adapter_cls and getattr(adapter_cls, 'NORM_TYPE_CODES', None):
+                labels = {
+                    '1': 'Kanunlar', '2': 'Tüzükler', '3': 'Yönetmelik', '4': 'KHK',
+                    '5': 'Mülga Kanun', '7': 'Kurum ve Kuruluş Yönetmelikleri',
+                    '8': 'Üniversite Yönetmelikleri', '9': 'Tebliğler', '10': 'Yönetmelik',
+                    '19': 'Cumhurbaşkanı Kararnameleri', '20': 'Cumhurbaşkanı Kararları',
+                    '21': 'Cumhurbaşkanlığı Yönetmelikleri', '22': 'Genelgeler',
+                }
+                for code in adapter_cls.NORM_TYPE_CODES:
+                    norm_choices.append((str(code), labels.get(str(code), f'Tür {code}')))
+        extra_context['norm_type_choices'] = norm_choices
         return super().changelist_view(request, extra_context=extra_context)

@@ -101,7 +101,8 @@ def units_for(job: CrawlJob, adapter) -> list[CrawlUnit]:
         if 'all' in kinds:
             return [CrawlUnit('all')]
         if 'norm_type' in kinds:
-            return [CrawlUnit('norm_type', str(code)) for code in adapter.NORM_TYPE_CODES]
+            codes = job.norm_type_codes or [str(c) for c in adapter.NORM_TYPE_CODES]
+            return [CrawlUnit('norm_type', str(code)) for code in codes]
     elif job.mode == CrawlJob.Mode.DATE_RANGE:
         if 'day' in kinds and job.date_from and job.date_to and job.date_from <= job.date_to:
             # A week per unit, newest first (the recent decisions are the

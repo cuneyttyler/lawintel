@@ -50,6 +50,10 @@ class CrawlJob(models.Model):
     # date_from alone, optional, skips decisions dated before it.
     date_from = models.DateField(null=True, blank=True)
     date_to = models.DateField(null=True, blank=True)
+    # FULL crawl of a mevzuat source: which norm_type codes to include.
+    # A JSON list of code strings (e.g. ["1", "3", "9"]). Empty or missing
+    # means all of the adapter's NORM_TYPE_CODES ("all" behaviour).
+    norm_type_codes = models.JSONField(default=list, blank=True)
     # Finish a unit as soon as one of its pages holds nothing new. For
     # newest-first listings this turns a full crawl into a cheap "catch up
     # since last time" run.

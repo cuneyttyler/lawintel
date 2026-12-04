@@ -18,6 +18,7 @@ class CrawlJobSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'source', 'source_key', 'source_name', 'kind', 'mode', 'seed_keywords',
             'max_pages', 'page_size', 'date_from', 'date_to', 'stop_at_known', 'refresh_existing',
+            'norm_type_codes',
             'status', 'started_at', 'finished_at', 'progress',
             'queries_processed', 'documents_created', 'documents_updated', 'documents_skipped',
             'documents_failed', 'consecutive_failures',
@@ -44,12 +45,16 @@ class CrawlJobCreateSerializer(serializers.ModelSerializer):
     listing where one exists, otherwise a keyword crawl)."""
 
     mode = serializers.ChoiceField(choices=CrawlJob.Mode.choices, required=False)
+    norm_type_codes = serializers.ListField(
+        child=serializers.CharField(), required=False, default=list
+    )
 
     class Meta:
         model = CrawlJob
         fields = [
             'source', 'mode', 'seed_keywords', 'max_pages', 'page_size',
             'date_from', 'date_to', 'stop_at_known', 'refresh_existing',
+            'norm_type_codes',
         ]
 
     def validate_max_pages(self, value):
@@ -69,6 +74,22 @@ class CrawlJobCreateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'mode': [f'{source.name} bu tarama türünü desteklemiyor.']})
         attrs['mode'] = mode
 
+        # Validate norm_type_codes against the adapter's NORM_TYPE_CODES
+        norm_type_codes = attrs.get('norm_type_codes') or []
+        if adapter_cls.NORM_TYPE_CODES:
+            valid_codes = {str(c) for c in adapter_cls.NORM_TYPE_CODES}
+            invalid = [c for c in norm_type_codes if str(c) not in valid_codes]
+            if invalid:
+                raise serializers.ValidationError(
+                    {'norm_type_codes': [f'Geçersiz mevzuat türü kodu: {", ".join(invalid)}']}
+                )
+        else:
+            if norm_type_codes:
+                raise serializers.ValidationError(
+                    {'norm_type_codes': [f'{source.name} mevzuat türü kodunu desteklemiyor.']}
+                )
+        attrs['norm_type_codes'] = norm_type_codes
+
         if mode == CrawlJob.Mode.DATE_RANGE:
             date_from, date_to = attrs.get('date_from'), attrs.get('date_to')
             if not date_from or not date_to:
@@ -78,7 +99,6 @@ class CrawlJobCreateSerializer(serializers.ModelSerializer):
             if date_to > timezone.localdate():
                 raise serializers.ValidationError({'date_to': ['Bitiş tarihi gelecekte olamaz.']})
         elif mode == CrawlJob.Mode.FULL:
-            # Optional for a full list: decisions dated before it are not fetched.
             attrs['date_to'] = None
         else:
             attrs['date_from'] = attrs['date_to'] = None
