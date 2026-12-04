@@ -1,21 +1,20 @@
 """Import Turkish legislation (Mevzuat) from HuggingFace parquet datasets.
 
 Imports structured legislation fields into the Document table:
-  - external_id: mevzuat.gov.tr identifier (tur.tertip.no)
+  - external_id: mevzuat.gov.tr identifier (e.g. tr-kanun-1005)
   - title: law name
   - doc_type: legislation
   - norm_type: Kanunlar, Tebliğler, etc.
   - full_text: full law text
   - content_hash: deduplication hash
   - normalized_text: Turkish-folded search text
+  - facts: source metadata (source_url, source_type, date_issued, etc.)
 
 Usage:
   python manage.py import_mevzuat_laws --source hf [--limit N] [--batch-size B]
 
-The HF repo (hasankursun/turkish-legislation-corpus) contains legislation
-scraped from mevzuat.gov.tr. This command imports ALL legislation from the
-dataset (not just a curated list), saving structured fields into the
-database.
+The HF repo (endomorphosis/ipfs_turkey_laws) contains 927 in-force Kanunlar
+scraped from mevzuat.gov.tr, imported as structured fields.
 """
 
 from __future__ import annotations
@@ -30,7 +29,7 @@ from apps.documents.models import Document
 from apps.jurisdictions.models import Country, Source, SourceType
 from apps.search.text import compute_content_hash, normalize_turkish
 
-HF_REPO_ID = 'hasankursun/turkish-legislation-corpus'
+HF_REPO_ID = 'endomorphosis/ipfs_turkey_laws'
 
 
 class Command(BaseCommand):
@@ -114,32 +113,50 @@ class Command(BaseCommand):
                         break
                     rows = record_batch.to_pylist()
                     existing_ids = self._existing_external_ids(
-                        mevzuat_src, [str(r.get('external_id', '') or r.get('id', '') or r.get('no', '')).strip() for r in rows]
+                        mevzuat_src,
+                        [str(r.get('id', '') or '').strip() for r in rows],
                     )
                     for row in rows:
                         if limit and total_inserted >= limit:
                             break
-                        title = str(row.get('title', '') or row.get('baslik', '') or '')
-                        text = str(row.get('text', '') or row.get('metin', '') or '')
-                        ext_id = str(
-                            row.get('external_id', '') or row.get('id', '') or row.get('no', '')
-                        ).strip()
+                        title = str(row.get('title', '') or '')
+                        text = str(row.get('text', '') or '')
+                        ext_id = str(row.get('id', '') or '').strip()
                         if not text or not ext_id:
                             total_skipped += 1
                             continue
                         if ext_id in existing_ids:
                             total_skipped += 1
                             continue
+                        # Build structured facts from row metadata
+                        facts = {}
+                        if row.get('source_url'):
+                            facts['source_url'] = row['source_url']
+                        if row.get('source_type'):
+                            facts['source_type'] = row['source_type']
+                        if row.get('date_issued'):
+                            facts['date_issued'] = str(row['date_issued'])
+                        if row.get('date'):
+                            facts['date'] = str(row['date'])
+                        if row.get('article_count') is not None:
+                            facts['article_count'] = row['article_count']
+                        if row.get('law_status'):
+                            facts['law_status'] = row['law_status']
+                        if row.get('identifier'):
+                            facts['identifier'] = row['identifier']
+                        if row.get('official_identifier'):
+                            facts['official_identifier'] = row['official_identifier']
                         doc = Document(
                             source=mevzuat_src,
                             external_id=ext_id[:120],
-                            url=str(row.get('url', '') or ''),
+                            url=str(row.get('source_url', '') or ''),
                             title=title or ext_id,
                             doc_type=Document.DocType.LEGISLATION,
-                            norm_type=str(row.get('norm_type', 'Kanunlar') or 'Kanunlar'),
+                            norm_type='Kanunlar',
                             full_text=text,
                             content_hash=compute_content_hash(text),
                             normalized_text=normalize_turkish(f'{title} {text}'),
+                            facts=facts,
                         )
                         docs_batch.append(doc)
                         if len(docs_batch) >= batch_size:
