@@ -1,20 +1,23 @@
 """Import Turkish legislation (Mevzuat) from HuggingFace parquet datasets.
 
 Imports structured legislation fields into the Document table:
-  - external_id: mevzuat.gov.tr identifier (e.g. tr-kanun-1005)
+  - external_id: unique mevzuat.gov.tr identifier (prefixed to avoid collisions)
   - title: law name
   - doc_type: legislation
-  - norm_type: Kanunlar, Tebliğler, etc.
+  - norm_type: Kanunlar
   - full_text: full law text
   - content_hash: deduplication hash
   - normalized_text: Turkish-folded search text
-  - facts: source metadata (source_url, source_type, date_issued, etc.)
+  - facts: source metadata (source_url, source_type, date_issued, article_count, etc.)
+
+Duplicates are prevented by `external_id` unique constraint +
+`ignore_conflicts=True` on bulk_create, plus a pre-flight check of
+already-present external_ids.
 
 Usage:
   python manage.py import_mevzuat_laws --source hf [--limit N] [--batch-size B]
 
-The HF repo (endomorphosis/ipfs_turkey_laws) contains 927 in-force Kanunlar
-scraped from mevzuat.gov.tr, imported as structured fields.
+HF repo: endomorphosis/ipfs_turkey_laws (927+ in-force Kanunlar from mevzuat.gov.tr)
 """
 
 from __future__ import annotations
@@ -129,7 +132,7 @@ class Command(BaseCommand):
                             total_skipped += 1
                             continue
                         # Build structured facts from row metadata
-                        facts = {}
+                        facts = {'source_repo': HF_REPO_ID}
                         if row.get('source_url'):
                             facts['source_url'] = row['source_url']
                         if row.get('source_type'):
