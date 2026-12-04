@@ -118,14 +118,19 @@ class Command(BaseCommand):
                 self.stdout.write(f'  No results for {law_name}')
                 continue
 
-            # Pick the best match: exact title match first, else first result
+            # Pick the best match: title should contain the law name (or a
+            # substantial part of it). Skip if nothing reasonable matches.
             best = None
             for r in results:
-                if law_name.lower() in r.title.lower():
+                rt = r.title.lower()
+                ln = law_name.lower()
+                # Accept if law name is in title, or title starts with key words
+                if ln in rt or any(w in rt for w in ln.split() if len(w) > 3):
                     best = r
                     break
             if not best:
-                best = results[0]
+                self.stdout.write(f'  No good match for {law_name} (closest: {results[0].title if results else "none"})')
+                continue
 
             self.stdout.write(f'  Fetching: {best.title} ({best.external_id})')
             raw = adapter.fetch_document(best.external_id, metadata=best.metadata)
@@ -149,14 +154,12 @@ class Command(BaseCommand):
             docs_batch.append(doc)
 
             if len(docs_batch) >= batch_size:
-                created = self._bulk_create(docs_batch)
-                total_inserted += len(created)
+                total_inserted += self._bulk_create(docs_batch)
                 docs_batch.clear()
                 self.stdout.write(f'  Imported {total_inserted} laws so far...')
 
         if docs_batch:
-            created = self._bulk_create(docs_batch)
-            total_inserted += len(created)
+            total_inserted += self._bulk_create(docs_batch)
 
         self.stdout.write(
             self.style.SUCCESS(f'Done. Imported {total_inserted} legislation documents.')
