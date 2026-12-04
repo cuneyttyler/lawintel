@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import * as adminCrawler from '@/api/adminCrawler'
-import type { Coverage, CrawlJob, CrawlMode, CrawlStatus, MissedSearch, SourceCoverage } from '@/api/adminCrawler'
+import type { Coverage, CrawlJob, CrawlMode, CrawlStatus, MissedSearch, NormTypeChoice, SourceCoverage } from '@/api/adminCrawler'
 
 const coverage = ref<Coverage | null>(null)
 const jobs = ref<CrawlJob[]>([])
@@ -19,6 +19,8 @@ const dateTo = ref(new Date().toISOString().slice(0, 10))
 const refreshExisting = ref(false)
 // Full list only, optional: decisions dated before it are not fetched.
 const oldestDate = ref('')
+// Mevzuat full crawl: which norm types to walk. Empty array = all.
+const normTypeCodes = ref<string[]>([])
 
 const starting = ref(false)
 const startError = ref('')
@@ -82,9 +84,14 @@ const MODE_EXPLANATIONS: Record<CrawlMode, string> = {
 const crawlable = computed(() => (coverage.value?.sources ?? []).filter((s) => s.crawl_modes.length > 0))
 const selected = computed<SourceCoverage | undefined>(() => crawlable.value.find((s) => s.id === sourceId.value))
 
+// Mevzuat norm types selectable for the current source; empty for others.
+const normTypeChoices = computed<NormTypeChoice[]>(() => selected.value?.norm_type_choices ?? [])
+const showNormTypeSelect = computed(() => mode.value === 'full' && normTypeChoices.value.length > 0)
+
 // Keep the chosen mode valid for the chosen source.
 watch(selected, (source) => {
   if (source && !source.crawl_modes.includes(mode.value)) mode.value = source.crawl_modes[0]
+  normTypeCodes.value = []   // a new source starts with all norm types
 })
 
 async function loadCoverage() {
@@ -114,6 +121,14 @@ function useMissedSearches() {
   seedKeywords.value = merged.join(', ')
 }
 
+// Mevzuat norm type multi-select helpers.
+function selectAllNorms() {
+  normTypeCodes.value = normTypeChoices.value.map((c) => c.code)
+}
+function selectNoneNorms() {
+  normTypeCodes.value = []
+}
+
 function errorText(err: unknown, fallback: string) {
   const data = (err as { response?: { data?: unknown } })?.response?.data
   if (!data) return fallback
@@ -139,6 +154,10 @@ async function startCrawl() {
         : {}),
       ...(mode.value === 'date_range' ? { date_from: dateFrom.value, date_to: dateTo.value } : {}),
       ...(mode.value === 'full' && oldestDate.value ? { date_from: oldestDate.value } : {}),
+      // Mevzuat full crawl: only send codes when some (but not all) are picked.
+      ...(mode.value === 'full' && showNormTypeSelect.value && normTypeCodes.value.length && normTypeCodes.value.length < normTypeChoices.value.length
+        ? { norm_type_codes: normTypeCodes.value }
+        : {}),
     })
     seedKeywords.value = ''
     await Promise.all([loadJobs(), loadCoverage(), loadMissedSearches()])
@@ -176,9 +195,25 @@ function statusColor(status: CrawlStatus) {
   return 'var(--color-text-muted)'
 }
 
+// Labels for mevzuat norm type codes, independent of the selected source
+// (job history may show mevzuat jobs while another source is selected).
+const NORM_TYPE_LABELS: Record<string, string> = {
+  '1': 'Kanunlar', '2': 'Tüzükler', '3': 'Yönetmelik', '4': 'KHK', '5': 'Mülga Kanun',
+  '7': 'Kurum ve Kuruluş Yönetmelikleri', '8': 'Üniversite Yönetmelikleri', '9': 'Tebliğler',
+  '10': 'Yönetmelik', '19': 'Cumhurbaşkanı Kararnameleri', '20': 'Cumhurbaşkanı Kararları',
+  '21': 'Cumhurbaşkanlığı Yönetmelikleri', '22': 'Genelgeler',
+}
+
 function modeSummary(job: CrawlJob) {
   if (job.mode === 'date_range') return `${job.date_from} – ${job.date_to}`
-  if (job.mode === 'full') return 'tam liste'
+  if (job.mode === 'full') {
+    if (job.source_key.startsWith('tr-mevzuat')) {
+      return job.norm_type_codes?.length
+        ? `tam liste (${job.norm_type_codes.map((c) => NORM_TYPE_LABELS[c] ?? `tür ${c}`).join(', ')})`
+        : 'tam liste (tüm mevzuat türleri)'
+    }
+    return 'tam liste'
+  }
   return 'anahtar kelime'
 }
 
@@ -338,6 +373,46 @@ onUnmounted(() => {
       <p class="rounded-lg px-3 py-2 text-xs" style="background: var(--color-bg)" data-testid="mode-explanation">
         {{ MODE_EXPLANATIONS[mode] }}
       </p>
+
+      <div v-if="showNormTypeSelect" class="rounded-lg border p-3" style="border-color: var(--color-border)">
+        <div class="mb-2 flex flex-wrap items-center gap-2">
+          <span class="text-sm font-medium">Mevzuat türü</span>
+          <button
+            type="button"
+            class="rounded-md border px-2 py-0.5 text-xs"
+            style="border-color: var(--color-border)"
+            @click="selectAllNorms"
+          >
+            Tümünü seç
+          </button>
+          <button
+            type="button"
+            class="rounded-md border px-2 py-0.5 text-xs"
+            style="border-color: var(--color-border)"
+            @click="selectNoneNorms"
+          >
+            Hiçbiri
+          </button>
+          <span v-if="!normTypeCodes.length" class="text-xs" style="color: var(--color-text-muted)">
+            (hiçbiri seçilmedi — tüm türler taranır)
+          </span>
+        </div>
+        <div class="grid grid-cols-2 gap-1 sm:grid-cols-3" data-testid="norm-type-select">
+          <label
+            v-for="choice in normTypeChoices"
+            :key="choice.code"
+            class="flex items-center gap-2 rounded-md border px-2 py-1.5 text-sm"
+            style="border-color: var(--color-border); background: var(--color-surface)"
+          >
+            <input
+              v-model="normTypeCodes"
+              type="checkbox"
+              :value="choice.code"
+            />
+            {{ choice.label }}
+          </label>
+        </div>
+      </div>
 
       <div v-if="mode === 'date_range'" class="flex flex-wrap items-center gap-4">
         <label class="text-sm">

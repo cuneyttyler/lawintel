@@ -134,6 +134,9 @@ class CoverageView(APIView):
                 'name': source.name,
                 'source_type': source.source_type_id,
                 'crawl_modes': crawler.supported_modes(adapter_cls) if adapter_cls else [],
+                # Mevzuat norm types the admin can pick from for a full crawl
+                # (code -> human label); empty for non-mevzuat sources.
+                'norm_type_choices': crawler.norm_type_choices(adapter_cls),
                 'documents': row.get('documents', 0),
                 'without_embedding': row.get('without_embedding', 0),
                 'earliest_decision': row.get('earliest'),

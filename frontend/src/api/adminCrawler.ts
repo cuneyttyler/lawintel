@@ -16,6 +16,8 @@ export interface CrawlJob {
   page_size: number
   date_from: string | null
   date_to: string | null
+  /** Mevzuat full crawl: the norm types being walked; empty = all. */
+  norm_type_codes: string[]
   stop_at_known: boolean
   refresh_existing: boolean
   status: CrawlStatus
@@ -40,6 +42,8 @@ export interface SourceCoverage {
   name: string
   source_type: string
   crawl_modes: CrawlMode[]
+  /** Mevzuat norm types selectable for a full crawl; empty for other sources. */
+  norm_type_choices: NormTypeChoice[]
   documents: number
   without_embedding: number
   earliest_decision: string | null
@@ -62,6 +66,11 @@ export interface SourceCoverage {
   /** The daily update reads this source by date (otherwise from the top of its listing). */
   daily_by_date: boolean
   failed_jobs: number
+}
+
+export interface NormTypeChoice {
+  code: string
+  label: string
 }
 
 export interface DailyPlan {
@@ -115,6 +124,8 @@ export async function startCrawlJob(params: {
   date_from?: string
   date_to?: string
   refresh_existing?: boolean
+  /** Mevzuat full crawl: which norm types to walk. Empty/omitted = all. */
+  norm_type_codes?: string[]
 }) {
   const res = await client.post<CrawlJob>('/ingestion/crawl-jobs/', params)
   return res.data

@@ -131,6 +131,39 @@ def describe_unit(unit: CrawlUnit) -> str:
     }[unit.kind]
 
 
+# Human-readable labels for mevzuat.gov.tr's own norm type codes
+# (MevzuatAdapter.NORM_TYPE_CODES), shown in the admin crawler UI.
+NORM_TYPE_LABELS = {
+    '1': 'Kanunlar',
+    '2': 'Tüzükler',
+    '3': 'Yönetmelik',
+    '4': 'KHK',
+    '5': 'Mülga Kanun',
+    '7': 'Kurum ve Kuruluş Yönetmelikleri',
+    '8': 'Üniversite Yönetmelikleri',
+    '9': 'Tebliğler',
+    '10': 'Yönetmelik',
+    '19': 'Cumhurbaşkanı Kararnameleri',
+    '20': 'Cumhurbaşkanı Kararları',
+    '21': 'Cumhurbaşkanlığı Yönetmelikleri',
+    '22': 'Genelgeler',
+}
+
+
+def norm_type_choices(adapter_cls) -> list[dict[str, str]]:
+    """[{code, label}] for a mevzuat-capable adapter; [] for every other
+    source. The admin crawler UI renders this as a multi-select."""
+    if adapter_cls is None:
+        return []
+    codes = getattr(adapter_cls, 'NORM_TYPE_CODES', None)
+    if not codes:
+        return []
+    return [
+        {'code': str(code), 'label': NORM_TYPE_LABELS.get(str(code), f'Tür {code}')}
+        for code in codes
+    ]
+
+
 def new_run_token() -> str:
     return secrets.token_hex(8)
 
