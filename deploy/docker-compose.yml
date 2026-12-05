@@ -84,7 +84,7 @@ services:
       POSTGRES_USER: lawintel
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata_sdb:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U lawintel -d lawintel"]
       interval: 5s
@@ -106,7 +106,16 @@ services:
     restart: unless-stopped
 
 volumes:
+  # Original named volume (kept intact as a backup).
   pgdata:
+  # Live PostgreSQL data, bound to a separate disk to avoid filling `/`.
+  # NOTE: requires a host directory at /mnt/pgdata/lawintel_pgdata.
+  pgdata_sdb:
+    driver: local
+    driver_opts:
+      type: none
+      device: /mnt/pgdata/lawintel_pgdata
+      o: bind
   redisdata:
   media:
   hf:
