@@ -9,7 +9,7 @@ import shutil
 from urllib.parse import urlsplit
 
 from django.core.management.base import BaseCommand
-from django.db import transaction
+from django.db import connection, transaction
 
 from apps.documents.models import Document
 from apps.jurisdictions.models import Country, Source, SourceType
@@ -131,6 +131,14 @@ class Command(BaseCommand):
         total_skipped = 0
         batch_count = 0
         min_free_bytes = 2 * 1024 * 1024 * 1024  # keep at least 2 GiB free for Postgres/WAL
+
+        # --- Efficiency: bulk-load session tuning -------------------------
+        # Rebuildable import: don't wait for WAL fsync per commit. Session-only;
+        # restored below; auto-restored on disconnect. Re-runnable safely
+        # (bulk_create ignore_conflicts + per-batch `existing` dedup).
+        with connection.cursor() as cur:
+            cur.execute("SET synchronous_commit = OFF")
+
         for rel_path in parquet_files:
             if limit and total_inserted >= limit:
                 break
@@ -231,6 +239,11 @@ class Command(BaseCommand):
                         os.remove(local_path)
                 except OSError:
                     pass
+
+        # --- Efficiency: restore + refresh stats --------------------------
+        with connection.cursor() as cur:
+            cur.execute("SET synchronous_commit = ON")
+            cur.execute("ANALYZE documents_document")
 
         self.stdout.write(self.style.SUCCESS(
             f'Done. Imported {total_inserted} decisions, skipped {total_skipped} already present.'
