@@ -1,0 +1,443 @@
+# LawIntel Legal Ontology Schema
+
+**Location:** `docs/ontology_search/ontology_schema.md`
+**Status:** Design document — top-down construction with LLM-driven evolution
+**Companion:** `docs/ontology_search/approach.md`, `docs/ontology_search/legal_ontologies.md`, `docs/ontology_search/development_plan.md`
+
+---
+
+## 1. Design Principles
+
+1. **Top-down construction:** We start with four top-level primitives (type, institutions, actors, interactions) and let the LLM propose extensions as documents are processed.
+2. **Stop point:** Representation stops at the four primitives unless a recurring pattern justifies deeper nesting.
+3. **LKIF Core base:** Upper-level concepts from LKIF Core 1.1 (norms, acts, roles, rights, powers, deontic qualifications).
+4. **Turkish legal specifics:** Turkish court structure, case types, legal figures, and codes (TCK, TK, TBK, İİK).
+5. **Evolvable schema:** LLM proposes schema adjustments; human or automated validation approves them.
+
+---
+
+## 2. Top-Level Primitives
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                        LEGAL CASE                               │
+├──────────────┬──────────────┬──────────────┬───────────────────┤
+│   TYPE       │ INSTITUTIONS │   ACTORS     │ INTERACTIONS      │
+│ (case kind)  │ (where/by    │ (who is      │ (what happened)   │
+│              │  whom)       │  involved)   │                   │
+└──────────────┴──────────────┴──────────────┴───────────────────┘
+         │              │              │              │
+         ▼              ▼              ▼              ▼
+    criminal_insult  criminal_court  plaintiff       insult
+    contract_dispute prosecutor       defendant       file_lawsuit
+    annulment_lawsuit court_of_cassation lawyer       breach_of_contract
+    ...              ...             ...             judgment
+```
+
+**Stop point:** A case representation contains exactly these four categories. No sub-roles (e.g., "plaintiff in capacity of heir"), no sub-conditions (e.g., "insult committed in public vs. private"), no deeper nesting, unless the LLM proposes and the schema evolves to include them.
+
+---
+
+## 3. Type Hierarchy (Top-Down)
+
+### Level 1: Case Family
+
+```
+legal_case
+├── criminal_case
+├── civil_case
+├── administrative_case
+├── labor_case
+├── commercial_case
+├── family_case
+├── constitutional_case
+└── military_case
+```
+
+### Level 2: Case Type (examples)
+
+```
+criminal_case:
+├── insult_case              (TCK 126)
+├── theft_case               (TCK 141+)
+├── assault_case             (TCK 86+)
+├── fraud_case               (TCK 157+)
+├── homicide_case            (TCK 81+)
+├── sexual_offense_case      (TCK 102+)
+├── drug_offense_case        (TCK 188+)
+├── terrorism_case           (ATK)
+├── forgery_case             (TCK 204+)
+└── ...
+
+civil_case:
+├── contract_dispute
+├── property_dispute
+├── tort_case
+├── divorce_case
+├── custody_case
+├── inheritance_case
+├── debt_collection_case
+├── lease_dispute
+└── ...
+
+administrative_case:
+├── annulment_lawsuit        (İstıraflık)
+├── full_remedy_case         (Tam Fixleme)
+├── administrative_fine_case
+├── expropriation_case
+└── ...
+
+labor_case:
+├── dismissal_case
+├── reinstatement_case       (İşe Geçme Dava)
+├── wage_claim_case
+├── mobbing_case
+└── ...
+
+commercial_case:
+├── non_compete_case
+├── partnership_dispute
+├── bankruptcy_case
+└── ...
+
+family_case:
+├── divorce_case
+├── custody_case
+├── alimony_case
+├── guardianship_case
+└── ...
+
+constitutional_case:
+├── individual_application   (Bireysel Başvuru)
+├── norm_control_case        (Anayasa Denetimi)
+└── ...
+```
+
+### Level 3: Case Subtype (optional, schema evolution only)
+
+```
+insult_case:
+├── public_insult            (TCK 126/2 — public insult)
+├── simple_insult            (TCK 126/1 — simple insult)
+└── ...
+
+theft_case:
+├── simple_theft             (TCK 141)
+├── aggravated_theft         (TCK 142+)
+└── ...
+```
+
+*Subtypes are added only when the LLM identifies them as recurring patterns in >N processed documents.*
+
+---
+
+## 4. Institution Hierarchy
+
+```
+institution
+├── court
+│   ├── sulh_ceza_mahkemesi          (Criminal Court of First Instance)
+│   ├── sulh_icra_mahkemesi          (Civil Court of First Instance)
+│   ├── asliye_ceza_mahkemesi        (Criminal Court of First Instance - Heavy)
+│   ├── asliye_icra_mahkemesi        (Civil Court of First Instance - Heavy)
+│   ├── bolge_adliye_mahkemesi       (Regional Court of Appeal)
+│   ├── yargitay                     (Court of Cassation)
+│   ├── danistay                     (Council of State)
+│   ├── aym                          (Constitutional Court)
+│   ├── ticaret_mahkemesi            (Commercial Court)
+├── prosecutor_office              (Cumhuriyet Başsavcılığı)
+├── police                         (Polis)
+├── prison                         (Cezaevi)
+├── notary                         (Noter)
+└── government_agency              (İdari Kurum)
+```
+
+---
+
+## 5. Actor Hierarchy
+
+```
+actor
+├── natural_person
+│   ├── plaintiff              (davacı)
+│   ├── defendant              (davalı)
+│   ├── witness                (tanık)
+│   ├── victim                 (mağdur)
+│   ├── suspect                (şüpheli)
+│   └── accused                (sanık)
+├── legal_person
+│   ├── company                (şirket)
+│   ├── bank                   (banka)
+│   ├── government_agency      (idari kurum)
+│   ├── municipality           (belediye)
+│   └── association            (dernek)
+├── legal_professional
+│   ├── lawyer                 (avokat)
+│   ├── prosecutor             (savcı)
+│   ├── judge                  (hakim)
+│   ├── notary                 (noter)
+│   └── court_expert           (mahkeme uzmanı)
+└── ...
+```
+
+---
+
+## 6. Interaction Hierarchy
+
+```
+interaction
+├── legal_action
+│   ├── file_lawsuit           (dava açma)
+│   ├── appeal                 (temyiz / itiraz)
+│   ├── counter_claim          (karşı dav)
+│   ├── intervention           (katılma)
+│   └── withdrawal             (dava geri çekme)
+├── substantive_act
+│   ├── insult                 (hakaret)
+│   ├── breach_of_contract     (sözleşme ihlali)
+│   ├── non_payment            (ödeme yapılmama)
+│   ├── assault                (saldırı)
+│   ├── theft                  (hırsızlık)
+│   ├── fraud                  (dolandırıcılık)
+│   └── ...
+├── procedural_act
+│   ├── hearing                (duruşma)
+│   ├── evidence_submission    (delil sunumu)
+│   ├── judgment               (hüküm)
+│   ├── appeal_decision        (temyiz cevabı)
+│   └── ...
+└── deontic_qualification
+    ├── obligation             (borçluluk / mükellefliyet)
+    ├── permission             (izin)
+    ├── prohibition            (yasak)
+    └── liberty_right          (serbestlik hakkı)
+```
+
+---
+
+## 7. Relationships (Neo4j Schema)
+
+| Relationship | From | To | Description |
+|-------------|------|-----|-------------|
+| `HAS_CASE_TYPE` | Document | CaseType | Document is of this case type |
+| `HAS_ACTOR` | Document | Actor | Document involves this actor |
+| `HAS_INSTITUTION` | Document | Institution | Document involves this institution |
+| `HAS_INTERACTION` | Document | Interaction | Document involves this interaction |
+| `INTERACTS_WITH` | Actor | Actor | Two actors are involved in same interaction |
+| `ACTOR_IN_INTERACTION` | Actor | Interaction | Actor participates in this interaction |
+| `INTERACTION_INVOLVES_INSTITUTION` | Interaction | Institution | Institution is involved in this interaction |
+| `CASE_TYPE_GOVERNED_BY` | CaseType | LegalStatute | Case type governed by this statute |
+| `HAS_DEONTIC_QUALIFICATION` | CaseType | DeonticQualification | Case type has this normative qualification |
+| `CITES` | Document | Document | Document cites another document |
+| `FOLLOWS` | Document | Document | Document follows/appeals another document |
+
+### Neo4j Property Graph Schema (Turtle/YAML format)
+
+```yaml
+nodes:
+  Document:
+    properties: [id, title, full_text, esas_no, karar_no, court_chamber, decision_date, source]
+    constraints: [id UNIQUE]
+  CaseType:
+    properties: [name, family, tck_article]
+    constraints: [name UNIQUE]
+  Actor:
+    properties: [name, type, subtype]
+    constraints: [name UNIQUE]
+  Institution:
+    properties: [name, type, location]
+    constraints: [name UNIQUE]
+  Interaction:
+    properties: [name, type, subtype]
+    constraints: [name UNIQUE]
+  LegalStatute:
+    properties: [name, article, code]
+    constraints: [name UNIQUE]
+  DeonticQualification:
+    properties: [type, modality]
+    constraints: [type UNIQUE]
+
+relationships:
+  HAS_CASE_TYPE:    (Document)-[:HAS_CASE_TYPE]->(CaseType)
+  HAS_ACTOR:        (Document)-[:HAS_ACTOR]->(Actor)
+  HAS_INSTITUTION:  (Document)-[:HAS_INSTITUTION]->(Institution)
+  HAS_INTERACTION:  (Document)-[:HAS_INTERACTION]->(Interaction)
+  INTERACTS_WITH:   (Actor)-[:INTERACTS_WITH]->(Actor)
+  ACTOR_IN:         (Actor)-[:ACTOR_IN]->(Interaction)
+  INVOLVES_INST:    (Interaction)-[:INVOLVES_INST]->(Institution)
+  GOVERNED_BY:      (CaseType)-[:GOVERNED_BY]->(LegalStatute)
+  HAS_DEONTIC:      (CaseType)-[:HAS_DEONTIC]->(DeonticQualification)
+  CITES:            (Document)-[:CITES]->(Document)
+  FOLLOWS:          (Document)-[:FOLLOWS]->(Document)
+```
+
+---
+
+## 8. Ontology Schema File Format
+
+The ontology schema is stored in two formats:
+
+### 8.1 JSON (for LLM context)
+
+```json
+{
+  "version": "1.0",
+  "base_ontology": "LKIF Core 1.1",
+  "primitives": ["case_type", "institutions", "actors", "interactions"],
+  "case_types": [
+    {"name": "criminal_insult", "family": "criminal_case", "tck_article": "126"},
+    {"name": "contract_dispute", "family": "civil_case"},
+    ...
+  ],
+  "actors": [
+    {"name": "plaintiff", "type": "natural_person"},
+    {"name": "defendant", "type": "natural_person"},
+    ...
+  ],
+  "institutions": [
+    {"name": "criminal_court", "type": "court"},
+    {"name": "prosecutor_office", "type": "prosecutor"},
+    ...
+  ],
+  "interactions": [
+    {"name": "insult", "type": "substantive_act"},
+    {"name": "file_lawsuit", "type": "legal_action"},
+    ...
+  ],
+  "relationships": [...],
+  "stop_point": "type, institutions, actors, interactions"
+}
+```
+
+### 8.2 OWL (for formal reasoning)
+
+The ontology is also serialized as OWL-DL for use with reasoners and SPARQL competency questions. This follows the LKIF Core 1.1 pattern of 15 modules.
+
+---
+
+## 9. Schema Evolution Process
+
+```
+LLM processes document
+     │
+     ├── Pattern matches existing schema → store ontological data
+     │
+     └── Pattern does NOT match → propose schema extension
+              │
+              ├── Store proposal in ontology_proposals table
+              │
+              ├── Human review OR automated validation (SPARQL competency questions)
+              │
+              ├── Approved → Add to ontology_schema.json/OWL
+              │
+              └── Rejected → Log and skip
+```
+
+**Stop point enforcement:** The schema evolution process must reject proposals that go deeper than four levels of nesting (type → sub-type → sub-sub-type). If a deeper pattern is genuinely needed, it must be argued as a new top-level primitive, not a sub-primitive.
+
+---
+
+## 9. Example Ontological Representation
+
+**Document:** Danıştay 5. Daire E.2017/4613 K.2021/3041 (FETÖ membership case)
+
+```json
+{
+  "document_id": "uuid-here",
+  "case_type": {
+    "name": "membership_in_terrorist_organization",
+    "family": "criminal_case",
+    "tck_article": "314/2"
+  },
+  "actors": [
+    {"name": "prosecutor", "type": "legal_professional"},
+    {"name": "defendant", "type": "natural_person"},
+    {"name": "court", "type": "legal_professional"}
+  ],
+  "institutions": [
+    {"name": "danistay", "type": "court"},
+    {"name": "criminal_chamber_5", "type": "court_chamber"}
+  ],
+  "interactions": [
+    {"name": "file_lawsuit", "type": "legal_action"},
+    {"name": "membership", "type": "substantive_act"},
+    {"name": "judgment", "type": "procedural_act"}
+  ],
+  "deontic_qualifications": [
+    {"type": "prohibition", "modality": "must_not"}
+  ],
+  "stop_point": "type, institutions, actors, interactions"
+}
+```
+
+**Document:** Simple insult case (TCK 126)
+
+```json
+{
+  "document_id": "uuid-here",
+  "case_type": {
+    "name": "criminal_insult",
+    "family": "criminal_case",
+    "tck_article": "126"
+  },
+  "actors": [
+    {"name": "plaintiff", "type": "natural_person"},
+    {"name": "defendant", "type": "natural_person"}
+  ],
+  "institutions": [
+    {"name": "sulh_ceza_mahkemesi", "type": "court"}
+  ],
+  "interactions": [
+    {"name": "insult", "type": "substantive_act"},
+    {"name": "file_lawsuit", "type": "legal_action"},
+    {"name": "judgment", "type": "procedural_act"}
+  ],
+  "deontic_qualifications": [
+    {"type": "prohibition", "modality": "must_not"}
+  ],
+  "stop_point": "type, institutions, actors, interactions"
+}
+```
+
+---
+
+## 10. Query Ontology Extraction
+
+When a user searches `"hakaret davaları"`, the LLM converts to:
+
+```json
+{
+  "query_type": "case_search",
+  "case_type": "criminal_insult",
+  "actors": ["plaintiff", "defendant"],
+  "institutions": ["court"],
+  "interactions": ["insult", "file_lawsuit"],
+  "legal_basis": "TCK 126",
+  "confidence": 0.9
+}
+```
+
+This representation is then matched against Neo4j using graph traversal (Phase 2 of the search pipeline).
+
+---
+
+## 11. Files to Create Next
+
+| File | Purpose |
+|------|---------|
+| `docs/ontology_search/ontology_schema.md` | This document — detailed schema |
+| `docs/ontology_search/development_plan.md` | Implementation plan and timeline |
+| `backend/apps/search/ontology_extract.py` | LLM-based ontology extraction from documents |
+| `backend/apps/search/ontology_query.py` | Query ontology extraction and Neo4j matching |
+| `backend/apps/search/ontology_fusion.py` | Fusion of ontology + vector + BM25 results |
+| `docs/ontology_search/eval_queries.jsonl` | Curated query set for A/B testing (shared with semantic_search) |
+
+---
+
+## 12. References
+
+- LKIF Core 1.1 (Hoekstra et al., 2009) — 158 nodes, 138 relationships
+- LRI-Core (Breuker & Winckers, 2003) — roles, occurrences, physical/mental/abstract concepts
+- LegalRuleML 1.0 (OASIS, 2021) — obligations, permissions, prohibitions
+- Neo4j Ontology Graph Specification — property graph schema format
+- TrustGraph Ontology RAG (2025) — retrieve relevant ontology subset per query
