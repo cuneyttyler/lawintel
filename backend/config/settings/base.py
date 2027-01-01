@@ -285,7 +285,7 @@ SEARCH_QUERY_EMBED_TIMEOUT = float(os.environ.get('SEARCH_QUERY_EMBED_TIMEOUT', 
 #   - with no lexical match at all, only neighbours within
 #     ONLY_MAX_DISTANCE count as results (SEARCH_SEMANTIC_ONLY turns that
 #     case off entirely).
-SEARCH_SEMANTIC_MAX_DISTANCE = float(os.environ.get('SEARCH_SEMANTIC_MAX_DISTANCE', '0.17'))
+SEARCH_SEMANTIC_MAX_DISTANCE = float(os.environ.get('SEARCH_SEMANTIC_MAX_DISTANCE', '0.5'))
 SEARCH_SEMANTIC_ONLY = _env_flag('SEARCH_SEMANTIC_ONLY', True)
 SEARCH_SEMANTIC_ONLY_MAX_DISTANCE = float(os.environ.get('SEARCH_SEMANTIC_ONLY_MAX_DISTANCE', '0.16'))
 

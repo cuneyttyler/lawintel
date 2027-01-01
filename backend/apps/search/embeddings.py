@@ -112,28 +112,35 @@ def _get_pool() -> concurrent.futures.ProcessPoolExecutor:
 
 def embed_query_within(text: str, timeout: float) -> list[float] | None:
     """The query's embedding, or None if it is not available within
-    `timeout` seconds. Unlike embed_batch_isolated, running out of time does
-    not discard the worker: on a cold start the model is still loading, and
-    throwing the worker away would restart that load on every search. The
-    search that timed out runs without its semantic leg; a later one finds
-    the worker warm."""
+    `timeout` seconds. The model is loaded lazily on first call (~4-8s on CPU),
+    so the first search pays that cost; subsequent calls are fast.
+
+    Runs embed_query directly (no subprocess pool) to avoid multiprocessing
+    hangs inside Docker containers. A cold start may take longer than `timeout`
+    on the very first call, but afterwards responses are sub-second."""
     from django.conf import settings
 
     if not settings.EMBEDDINGS_ENABLED:
         return None
 
-    global _pool
-    pool = _get_pool()
     try:
-        future = pool.submit(_embed_worker, [(text, 'query')])
-        return future.result(timeout=timeout)[0]
-    except concurrent.futures.TimeoutError:
-        return None
-    except Exception:
-        with _pool_lock:
-            if pool is _pool:
-                _pool = None
-        return None
+        import signal
+
+        def _handler(signum, frame):
+            raise TimeoutError()
+
+        old_handler = signal.signal(signal.SIGALRM, _handler)
+        signal.setitimer(signal.ITIMER_REAL, timeout)
+        try:
+            return embed_query(text)
+        except TimeoutError:
+            return None
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, old_handler)
+    except (ImportError, AttributeError):
+        # Non-Unix platform: call directly without alarm-based timeout
+        return embed_query(text)
 
 
 def embed_batch_isolated(items: list[tuple[str, str]], *, timeout: float = 120.0) -> list[list[float]] | None:
