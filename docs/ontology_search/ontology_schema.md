@@ -474,6 +474,121 @@ LLM processes document
 
 ---
 
+## 9.5 Ontology Evolution Strategy: Per-Document Tracking
+
+The ontology evolves **bottom-up** as documents are processed. Each document may introduce new life domain concepts that don't exist in the current schema. To track this evolution transparently, we use the following strategy:
+
+### 9.5.1 Evolution Tracking Table
+
+Each document processed creates an evolution record:
+
+```
+ontology_evolution_log
+├── document_id (uuid)           -- the document that triggered the evolution
+├── document_number (int)        -- sequential processing number
+├── schema_version_before (text) -- hash of ontology_schema.json before processing
+├── schema_version_after (text)  -- hash of ontology_schema.json after processing
+├── new_concepts (jsonb)         -- new concepts added (domain, actor, interaction, mental_state, case_type)
+├── modified_concepts (jsonb)    -- existing concepts that were extended
+├── rejected_concepts (jsonb)    -- concepts proposed but rejected
+├── processing_timestamp (timestamptz)
+└── llm_model (text)             -- model used for extraction
+```
+
+### 9.5.2 Evolution Workflow Per Document
+
+```
+FOR EACH document:
+    1. Snapshot ontology_schema.json → schema_version_before
+    2. LLM processes document, extracts ontological representation
+    3. IF all concepts exist in schema:
+       → Store ontological data in Neo4j
+       → Record evolution with new_concepts = []
+    4. IF some concepts don't exist:
+       → LLM proposes new concept(s)
+       → Schema evolution validator evaluates proposal:
+            • Does it fit existing primitives (type, institutions, actors, interactions, mental_states, domains)?
+            • Is it a recurring pattern (>N documents)?
+            • Does it violate stop point depth?
+       → IF approved: Add to schema_version_after, store in Neo4j
+       → IF rejected: Store original document with closest matching concepts, log rejection
+    5. Save ontology_schema.json as schema_version_after
+    6. Write evolution log entry
+```
+
+### 9.5.3 Schema Versioning
+
+Each schema change creates a new version:
+
+```
+ontology_schema_versions
+├── version_id (uuid)           -- unique version identifier
+├── schema_hash (text)          -- SHA-256 of ontology_schema.json
+├── document_count (int)        -- number of documents processed at this version
+├── new_concepts_count (int)    -- how many concepts were added
+├── created_at (timestamptz)
+└── changelog (text)            -- human-readable summary of changes
+```
+
+### 9.5.4 Example Evolution Trace
+
+**Document #1:** Medical malpractice case
+```
+Before: domains = [healthcare, finance, private_life, ...]
+After:  domains = [healthcare, finance, private_life, ...] (no change)
+Log:    document_id=uuid-1, new_concepts=[], modified=[], rejected=[]
+```
+
+**Document #42:** First cyberbullying case
+```
+Before: domains = [private_life, ...], interactions = [insult, file_lawsuit, ...]
+After:  domains = [private_life, technology, ...], interactions = [insult, file_lawsuit, cyberbullying, ...]
+Log:    document_id=uuid-42, new_concepts=[technology domain, cyberbullying interaction], 
+        modified=[private_life domain], rejected=[]
+```
+
+**Document #105:** First space law case
+```
+Before: domains = [...technology, ...]
+After:  domains = [...technology, space_law, ...]
+Log:    document_id=uuid-105, new_concepts=[space_law domain], modified=[technology domain]
+```
+
+### 9.5.5 Evolution Report
+
+At any point, we can query:
+
+```sql
+-- All schema changes over time
+SELECT version_id, schema_hash, document_count, new_concepts_count, created_at, changelog
+FROM ontology_schema_versions
+ORDER BY created_at;
+
+-- Which document introduced which concept
+SELECT document_id, document_number, new_concepts
+FROM ontology_evolution_log
+WHERE new_concepts IS NOT NULL AND new_concepts != '[]'
+ORDER BY document_number;
+
+-- Rejected concepts (for review)
+SELECT document_id, rejected_concepts, processing_timestamp
+FROM ontology_evolution_log
+WHERE rejected_concepts IS NOT NULL AND rejected_concepts != '[]'
+ORDER BY processing_timestamp DESC;
+```
+
+### 9.5.6 Evolution Rules
+
+| Rule | Description |
+|------|-------------|
+| **Max depth** | No concept deeper than 5 levels from root (domain → subdomain → ...) |
+| **Min frequency** | New concept must appear in ≥3 documents before auto-approval |
+| **No duplicates** | Same concept name cannot exist in different categories |
+| **Case-insensitive matching** | Concept names normalized to lowercase for comparison |
+| **Turkish normalization** | Turkish characters normalized (ı→i, ş→s, ğ→g, etc.) for matching |
+
+---
+
 ## 9. Example Ontological Representation
 
 **Document:** Danıştay 5. Daire E.2017/4613 K.2021/3041 (FETÖ membership case)
