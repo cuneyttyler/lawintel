@@ -13,7 +13,7 @@ class SearchConfig(AppConfig):
     def ready(self):
         # Warm the embedding worker at server startup instead of on the
         # first real search/chat request — observed directly: the first
-        # call anywhere pays the full torch/sentence_transformers import +
+        # call anywhere pays the full torch/transformers import +
         # model load cost (~60-90s on this dev machine), during which the
         # UI's rerank step just spins with no ETA and reasonably reads as
         # "stuck" even though it isn't. Runs in a background thread so

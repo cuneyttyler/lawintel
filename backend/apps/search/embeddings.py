@@ -1,64 +1,93 @@
-"""Self-hosted multilingual embeddings for semantic search (product.md
-§14.2 — the "self-hosted model" path chosen over a paid embeddings API,
-since Anthropic doesn't serve one). Model: intfloat/multilingual-e5-small
-(~118M params, ~470MB) — chosen over the larger e5-base (~278M params) after
-a live crash: loading e5-base inside the actual runserver process hit a
-fatal Rust-level allocation failure in the tokenizer, traced to this dev
-machine's WSL2 VM alone holding ~9GB of 24GB total system RAM, leaving very
-little real headroom regardless of what "free" reports. e5-small trades some
-retrieval quality for a meaningfully smaller footprint, which matters more
-than quality on a machine this memory-constrained — same reasoning as
-picking the smaller model up front would have been, just confirmed by an
-actual failure instead of guessed at.
+"""Self-hosted multilingual embeddings for semantic search using Qwen3-Embedding-0.6B.
 
-e5 models expect a "query: " / "passage: " prefix on their inputs — this is
-how the model was trained, not optional decoration; dropping it measurably
-hurts retrieval quality for this model family specifically.
+Model: Qwen/Qwen3-Embedding-0.6B (~0.6B params) — 1024-dimensional outputs,
+32K context window. This matches the model used to generate the document
+embedding files imported from D:\lawintel\embeddings, so query and document
+vectors live in the same space.
 
 The model and its weights are loaded lazily (first call, not import time) so
 importing this module doesn't pay the load cost for code paths that never
 call it, and so a missing/not-yet-downloaded model doesn't break the whole
 app — only whatever search actually requested it.
+
+Qwen3-Embedding uses last-token pooling over the attention mask (not mean
+pooling) and left padding; both are handled below.
 """
 
 import concurrent.futures
 import functools
 import threading
 
-_MODEL_NAME = 'BAAI/bge-m3'
+import numpy as np
+import torch
+from transformers import AutoModel, AutoTokenizer
+
+_MODEL_NAME = 'Qwen/Qwen3-Embedding-0.6B'
+_MAX_LENGTH = 32768
+_DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
+_DTYPE = torch.float16 if _DEVICE == 'cuda' else torch.float32
+
+
+def _last_token_pool(last_hidden_states, attention_mask):
+    """Return the embedding of the last non-padded token for each sequence."""
+    sequence_lengths = attention_mask.sum(dim=1) - 1
+    batch_size = last_hidden_states.shape[0]
+    return last_hidden_states[
+        torch.arange(batch_size, device=last_hidden_states.device), sequence_lengths
+    ]
+
+
+def _embed_texts(texts, model, tokenizer, device, max_length=_MAX_LENGTH):
+    inputs = tokenizer(
+        texts,
+        padding=True,
+        truncation=True,
+        max_length=max_length,
+        return_tensors='pt',
+    )
+    inputs = {k: v.to(device) for k, v in inputs.items()}
+    with torch.inference_mode():
+        outputs = model(**inputs, use_cache=False)
+        pooled = _last_token_pool(outputs.last_hidden_state, inputs['attention_mask'])
+        pooled = torch.nn.functional.normalize(pooled, p=2, dim=1)
+    return pooled.cpu().numpy().astype(np.float32)
 
 
 @functools.lru_cache(maxsize=1)
 def _get_model():
-    from sentence_transformers import SentenceTransformer
-
-    return SentenceTransformer(_MODEL_NAME)
+    tokenizer = AutoTokenizer.from_pretrained(
+        _MODEL_NAME, trust_remote_code=True, padding_side='left'
+    )
+    model = AutoModel.from_pretrained(
+        _MODEL_NAME, trust_remote_code=True, dtype=_DTYPE
+    )
+    model.to(_DEVICE)
+    model.eval()
+    return model, tokenizer
 
 
 def embed_passage(text: str) -> list[float]:
-    model = _get_model()
-    return model.encode(text, normalize_embeddings=True).tolist()
+    model, tokenizer = _get_model()
+    vecs = _embed_texts([text], model, tokenizer, _DEVICE)
+    return vecs[0].tolist()
 
 
 def embed_query(text: str) -> list[float]:
-    model = _get_model()
-    return model.encode(text, normalize_embeddings=True).tolist()
+    model, tokenizer = _get_model()
+    vecs = _embed_texts([text], model, tokenizer, _DEVICE)
+    return vecs[0].tolist()
 
 
 def embed_passages(texts: list[str]) -> list[list[float]]:
-    """Batch form of embed_passage, run in the calling process. For Celery
-    workers only (apps.search.tasks): a worker is already a separate
-    process from the web server, so the isolation embed_batch_isolated
-    exists to provide comes for free, and one batched encode is far faster
-    than one call per document."""
-    model = _get_model()
-    vectors = model.encode(texts, normalize_embeddings=True, batch_size=8)
-    return [vector.tolist() for vector in vectors]
+    """Batch form of embed_passage. For Celery workers only."""
+    model, tokenizer = _get_model()
+    vecs = _embed_texts(texts, model, tokenizer, _DEVICE)
+    return [vector.tolist() for vector in vecs]
 
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:
-    # Both vectors are already L2-normalized (normalize_embeddings=True
-    # above), so a plain dot product IS cosine similarity here.
+    # Both vectors are already L2-normalized, so a plain dot product IS
+    # cosine similarity here.
     return sum(x * y for x, y in zip(a, b))
 
 
@@ -110,27 +139,15 @@ def embed_query_within(text: str, timeout: float) -> list[float] | None:
 def embed_batch_isolated(items: list[tuple[str, str]], *, timeout: float = 120.0) -> list[list[float]] | None:
     """Same as calling embed_query/embed_passage per item, but run in an
     isolated worker process instead of in-process. This exists because of
-    an observed real failure: on this dev machine (WSL2's VM alone holding
-    ~9GB of 24GB total system RAM), loading the tokenizer inside the actual
-    long-running Django dev server process hit a fatal Rust-level
-    allocation failure — not a catchable Python exception, a hard process
-    abort — which took the entire server down for every user, not just the
-    one request. A ProcessPoolExecutor worker crashing the same way only
-    kills that worker; the parent raises a catchable BrokenProcessPool
-    instead of dying itself.
+    an observed real failure: loading the tokenizer inside the actual
+    long-running Django dev server process hit a fatal Rust-level allocation
+    failure — not a catchable Python exception, a hard process abort — which
+    took the entire server down for every user, not just the one request.
 
-    The worker is a **single persistent process reused across calls**, not
-    spawned fresh each time — that was a second real bug: a fresh
-    subprocess pays the full torch/sentence_transformers import + model
-    load cost on every single search or chat request, and under concurrent
-    requests on this same memory-constrained machine, multiple subprocesses
-    trying to load the model simultaneously piled up and hung the entire
-    server (observed directly: three orphaned worker processes stacked
-    under one runserver, search and chat both stuck indefinitely at the
-    rerank stage). Reusing one warm worker means only the *first* call
-    anywhere pays that cost; every call after is fast. If the worker
-    crashes, `_pool` is reset to None so the next call rebuilds it fresh
-    rather than staying permanently broken.
+    The worker is a single persistent process reused across calls — only the
+    first call anywhere pays the model-load cost; every call after is fast.
+    If the worker crashes, `_pool` is reset to None so the next call rebuilds
+    it fresh rather than staying permanently broken.
 
     Returns None on any failure (crash, timeout) so callers can degrade
     gracefully — the rerank step is a nice-to-have, not something failing

@@ -9,7 +9,7 @@ from apps.jurisdictions.models import Source
 from apps.search.text import compute_content_hash, normalize_turkish
 
 
-# BAAI/bge-m3 (apps.search.embeddings).
+# Qwen/Qwen3-Embedding-0.6B (apps.search.embeddings).
 EMBEDDING_DIMENSIONS = 1024
 
 

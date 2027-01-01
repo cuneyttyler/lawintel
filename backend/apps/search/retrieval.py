@@ -206,7 +206,7 @@ def case_number_matches(qs, q: str) -> list[Document]:
 
 
 def semantic_search(qs, q: str, *, limit: int = VECTOR_CANDIDATES) -> list[Document]:
-    """Documents near the query by chunk-level BAAI/bge-m3 embedding (falling
+    """Documents near the query by chunk-level Qwen3-Embedding-0.6B embedding (falling
     back to Document.embedding if no chunks exist yet), closest first."""
     from apps.documents.models import DocumentChunk
     from . import embeddings

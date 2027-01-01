@@ -31,7 +31,7 @@ def _chunk_document(title: str, full_text: str, chunk_size: int = 1200, max_chun
 
 @shared_task
 def embed_pending_documents(batch_size: int = 16, max_batches: int = 25) -> int:
-    """Computes chunked BAAI/bge-m3 embeddings for documents that do not have
+    """Computes chunked Qwen3-Embedding-0.6B embeddings for documents that do not have
     one yet, oldest first."""
     if not settings.EMBEDDINGS_ENABLED:
         return 0

@@ -1,5 +1,5 @@
-"""Load BAAI/bge-m3 chunk Parquet shards produced by scripts/runpod_embed.py
-into PostgreSQL (`documents_documentchunk` + `documents_document.embedding`).
+"""Load Qwen3-Embedding-0.6B chunk shards into PostgreSQL
+(`documents_documentchunk` + `documents_document.embedding`).
 
 Usage on Hetzner (inside deploy-web-1):
     python manage.py load_hf_vectors /tmp/vectors/*.parquet
@@ -14,7 +14,7 @@ from apps.jurisdictions.models import Source
 
 
 class Command(BaseCommand):
-    help = 'Load precomputed BAAI/bge-m3 chunk Parquet files into Postgres'
+    help = 'Load precomputed Qwen3-Embedding-0.6B chunk files into Postgres'
 
     def add_arguments(self, parser):
         parser.add_argument('paths', nargs='+', help='Parquet file paths')
