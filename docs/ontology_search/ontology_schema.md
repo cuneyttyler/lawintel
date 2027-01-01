@@ -18,23 +18,25 @@
 
 ## 2. Top-Level Primitives
 
+**Critical:** Legal cases are about life, not just law. The ontology includes a fifth primitive, **DOMAIN**, capturing the life domain of the case — healthcare, finance, private_life, employment, property, commerce, technology, environment, education, government, and more. Without the domain dimension, the ontology cannot distinguish a medical malpractice case from a financial fraud case or a family dispute.
+
 ```
-┌─────────────────────────────────────────────────────────────────┐
-│                        LEGAL CASE                               │
-├──────────────┬──────────────┬──────────────┬───────────────────┤
-│   TYPE       │ INSTITUTIONS │   ACTORS     │ INTERACTIONS      │
-│ (case kind)  │ (where/by    │ (who is      │ (what happened)   │
-│              │  whom)       │  involved)   │                   │
-└──────────────┴──────────────┴──────────────┴───────────────────┘
-         │              │              │              │
-         ▼              ▼              ▼              ▼
-    criminal_insult  criminal_court  plaintiff       insult
-    contract_dispute prosecutor       defendant       file_lawsuit
-    annulment_lawsuit court_of_cassation lawyer       breach_of_contract
-    ...              ...             ...             judgment
+┌─────────────────────────────────────────────────────────────────────┐
+│                          LEGAL CASE                                 │
+├──────────────┬──────────────┬──────────────┬────────────┬─────────┤
+│   TYPE       │ INSTITUTIONS │   ACTORS     │ INTERACTIONS │ DOMAIN│
+│ (case kind)  │ (where/by    │ (who is      │ (what      │ (life   │
+│              │  whom)       │  involved)   │ happened)  │ domain) │
+└──────────────┴──────────────┴──────────────┴────────────┴─────────┘
+         │              │              │              │         │
+         ▼              ▼              ▼              ▼         ▼
+    criminal_insult  criminal_court  plaintiff       insult    healthcare
+    contract_dispute prosecutor       defendant       file_lawsuit finance
+    annulment_lawsuit court_of_cassation lawyer       breach_of_contract private_life
+    ...              ...             ...             ...        employment
 ```
 
-**Stop point:** A case representation contains exactly these four categories. No sub-roles (e.g., "plaintiff in capacity of heir"), no sub-conditions (e.g., "insult committed in public vs. private"), no deeper nesting, unless the LLM proposes and the schema evolves to include them.
+**Stop point:** A case representation contains exactly these five categories. No sub-roles (e.g., "plaintiff in capacity of heir"), no sub-conditions (e.g., "insult committed in public vs. private"), no deeper nesting, unless the LLM proposes and the schema evolves to include them.
 
 ---
 
@@ -211,7 +213,107 @@ interaction
     ├── permission             (izin)
     ├── prohibition            (yasak)
     └── liberty_right          (serbestlik hakkı)
+
+### Mental State Hierarchy (from LRI-Core)
+
 ```
+mental_state
+├── emotion
+│   ├── anger                (öfke)
+│   ├── hatred               (nefret)
+│   ├── jealousy             (kıskançlık)
+│   ├── revenge_desire       (intikam arzusu)
+│   ├── fear                 (korku)
+│   └── ...
+├── intent
+│   ├── direct_intent        (kasıt)
+│   ├── indirect_intent      (dolasık kasıt)
+│   ├── negligence           (ihmal)
+│   └── recklessness         (teessüf)
+├── belief
+│   ├── truth_belief         (doğruluk inancı)
+│   ├── mistake              (hata)
+│   └── ignorance            (bilginlikten yoksunluk)
+├── knowledge
+│   ├── actual_knowledge     (bilme)
+│   └── should_have_known    (bilmesi gerekiyormuş gibi)
+└── capacity
+    ├── mental_capacity      (zihni yetenek)
+    ├── diminished_capacity  (azaltılmış yetenek)
+    └── incapacity           (yeteneklilik yokluğu)
+```
+
+*Mental states are critical for criminal intent (TCK kasıt), tort malice, and contract capacity determinations.*
+
+### Domain Hierarchy (Life Domains)
+
+```
+domain
+├── healthcare
+│   ├── medical_malpractice
+│   ├── patient_rights
+│   ├── hospital_liability
+│   ├── pharmaceutical_liability
+│   └── ...
+├── finance
+│   ├── banking
+│   ├── investment
+│   ├── insurance
+│   ├── bankruptcy
+│   ├── loan_dispute
+│   └── ...
+├── private_life
+│   ├── marriage
+│   ├── divorce
+│   ├── custody
+│   ├── inheritance
+│   ├── privacy
+│   ├── reputation
+│   └── ...
+├── employment
+│   ├── dismissal
+│   ├── wage_claim
+│   ├── workplace_harassment
+│   ├── discrimination
+│   └── ...
+├── property
+│   ├── real_estate
+│   ├── lease
+│   ├── ownership
+│   ├── boundary_dispute
+│   └── ...
+├── commerce
+│   ├── contract
+│   ├── supply_chain
+│   ├── consumer_protection
+│   ├── competition
+│   └── ...
+├── technology
+│   ├── data_protection
+│   ├── intellectual_property
+│   ├── cybersecurity
+│   └── ...
+├── environment
+│   ├── pollution
+│   ├── zoning
+│   ├── natural_resources
+│   └── ...
+├── education
+│   ├── student_rights
+│   ├── accreditation
+│   └── ...
+├── government
+│   ├── administrative_act
+│   ├── public_procurement
+│   ├── regulatory_compliance
+│   └── ...
+└── military
+    ├── service_dispute
+    ├── disciplinary_action
+    └── ...
+```
+
+*Legal cases arise from all areas of life. The domain dimension is essential — without it, the ontology cannot distinguish a healthcare malpractice case from a financial fraud case or a family dispute. Each domain has its own vocabulary, standards of care, and regulatory framework that legal reasoning must account for.*
 
 ---
 
@@ -228,6 +330,7 @@ interaction
 | `INTERACTION_INVOLVES_INSTITUTION` | Interaction | Institution | Institution is involved in this interaction |
 | `CASE_TYPE_GOVERNED_BY` | CaseType | LegalStatute | Case type governed by this statute |
 | `HAS_DEONTIC_QUALIFICATION` | CaseType | DeonticQualification | Case type has this normative qualification |
+| `HAS_MENTAL_STATE` | Document | MentalState | Document exhibits this mental state |
 | `CITES` | Document | Document | Document cites another document |
 | `FOLLOWS` | Document | Document | Document follows/appeals another document |
 
@@ -256,6 +359,12 @@ nodes:
   DeonticQualification:
     properties: [type, modality]
     constraints: [type UNIQUE]
+  MentalState:
+    properties: [name, type, subtype]
+    constraints: [name UNIQUE]
+  Domain:
+    properties: [name, subdomain_of]
+    constraints: [name UNIQUE]
 
 relationships:
   HAS_CASE_TYPE:    (Document)-[:HAS_CASE_TYPE]->(CaseType)
@@ -267,6 +376,8 @@ relationships:
   INVOLVES_INST:    (Interaction)-[:INVOLVES_INST]->(Institution)
   GOVERNED_BY:      (CaseType)-[:GOVERNED_BY]->(LegalStatute)
   HAS_DEONTIC:      (CaseType)-[:HAS_DEONTIC]->(DeonticQualification)
+  HAS_MENTAL_STATE: (Document)-[:HAS_MENTAL_STATE]->(MentalState)
+  HAS_DOMAIN:       (Document)-[:HAS_DOMAIN]->(Domain)
   CITES:            (Document)-[:CITES]->(Document)
   FOLLOWS:          (Document)-[:FOLLOWS]->(Document)
 ```
@@ -282,8 +393,8 @@ The ontology schema is stored in two formats:
 ```json
 {
   "version": "1.0",
-  "base_ontology": "LKIF Core 1.1",
-  "primitives": ["case_type", "institutions", "actors", "interactions"],
+  "base_ontology": ["LKIF Core 1.1", "LRI-Core"],
+  "primitives": ["case_type", "institutions", "actors", "interactions", "mental_states", "domains"],
   "case_types": [
     {"name": "criminal_insult", "family": "criminal_case", "tck_article": "126"},
     {"name": "contract_dispute", "family": "civil_case"},
@@ -304,8 +415,34 @@ The ontology schema is stored in two formats:
     {"name": "file_lawsuit", "type": "legal_action"},
     ...
   ],
+  "mental_states": [
+    {"name": "anger", "type": "emotion"},
+    {"name": "direct_intent", "type": "intent"},
+    ...
+  ],
+  "domains": [
+    {"name": "healthcare", "subdomains": ["medical_malpractice", "patient_rights", "hospital_liability"]},
+    {"name": "finance", "subdomains": ["banking", "investment", "insurance", "bankruptcy", "loan_dispute"]},
+    {"name": "private_life", "subdomains": ["marriage", "divorce", "custody", "inheritance", "privacy", "reputation"]},
+    {"name": "employment", "subdomains": ["dismissal", "wage_claim", "workplace_harassment", "discrimination"]},
+    {"name": "property", "subdomains": ["real_estate", "lease", "ownership", "boundary_dispute"]},
+    {"name": "commerce", "subdomains": ["contract", "supply_chain", "consumer_protection", "competition"]},
+    {"name": "technology", "subdomains": ["data_protection", "intellectual_property", "cybersecurity"]},
+    {"name": "environment", "subdomains": ["pollution", "zoning", "natural_resources"]},
+    {"name": "education", "subdomains": ["student_rights", "accreditation"]},
+    {"name": "government", "subdomains": ["administrative_act", "public_procurement", "regulatory_compliance"]},
+    {"name": "military", "subdomains": ["service_dispute", "disciplinary_action"]}
+  ],
   "relationships": [...],
-  "stop_point": "type, institutions, actors, interactions"
+  "stop_point": "type, institutions, actors, interactions, mental_states, domains",
+  "max_tags_per_category": {
+    "actors": 5,
+    "institutions": 5,
+    "interactions": 8,
+    "mental_states": 5,
+    "domains": 3
+  },
+  "max_total_tags": 20
 }
 ```
 
@@ -363,10 +500,17 @@ LLM processes document
     {"name": "membership", "type": "substantive_act"},
     {"name": "judgment", "type": "procedural_act"}
   ],
+  "mental_states": [
+    {"name": "direct_intent", "type": "intent"},
+    {"name": "hatred", "type": "emotion"}
+  ],
+  "domains": [
+    {"name": "government", "subdomains": ["public_service", "disciplinary_action"]}
+  ],
   "deontic_qualifications": [
     {"type": "prohibition", "modality": "must_not"}
   ],
-  "stop_point": "type, institutions, actors, interactions"
+  "stop_point": "type, institutions, actors, interactions, mental_states, domains"
 }
 ```
 
@@ -392,10 +536,14 @@ LLM processes document
     {"name": "file_lawsuit", "type": "legal_action"},
     {"name": "judgment", "type": "procedural_act"}
   ],
+  "mental_states": [
+    {"name": "anger", "type": "emotion"},
+    {"name": "direct_intent", "type": "intent"}
+  ],
   "deontic_qualifications": [
     {"type": "prohibition", "modality": "must_not"}
   ],
-  "stop_point": "type, institutions, actors, interactions"
+  "stop_point": "type, institutions, actors, interactions, mental_states"
 }
 ```
 
@@ -418,6 +566,30 @@ When a user searches `"hakaret davaları"`, the LLM converts to:
 ```
 
 This representation is then matched against Neo4j using graph traversal (Phase 2 of the search pipeline).
+
+### Tag Limit (Max N Tags)
+
+To prevent overly broad or noisy ontology matches, the LLM is constrained to return **at most N tags per category** (default N=10). This applies to actors, institutions, interactions, and mental states. The limit:
+
+- **Prevents over-tagging** — an LLM might otherwise list every possible actor type in a complex case
+- **Keeps graph queries bounded** — Neo4j queries with too many OR conditions become slow
+- **Improves precision** — only the most salient tags are used for matching
+
+The LLM is instructed to rank tags by salience and truncate to N. The value of N is configurable per category:
+
+```json
+{
+  "max_tags_per_category": {
+    "actors": 5,
+    "institutions": 5,
+    "interactions": 8,
+    "mental_states": 5
+  },
+  "max_total_tags": 20
+}
+```
+
+If a document genuinely has more than N relevant tags in a category, the schema evolution process can propose increasing N for that category.
 
 ---
 

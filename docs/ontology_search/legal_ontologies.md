@@ -2,11 +2,13 @@
 
 **Location:** `docs/ontology_search/legal_ontologies.md`
 **Status:** Research document
-**Purpose:** Survey existing legal ontologies that LawIntel can use or extend, rather than reinventing from scratch.
+**Purpose:** Survey existing legal ontologies that LawIntel can use as **extensions on top of a life ontology**, rather than reinventing from scratch.
+
+**Critical principle:** We are building an **ontology of life**, not a legal ontology. LKIF Core, LRI-Core, and other legal ontologies are **extensions** applied on top of the life ontology — they describe how the law treats life events, but they do not model life itself (healthcare, medicine, finance, psychology, science, etc.).
 
 ---
 
-## 1. Core Legal Ontologies (Foundational)
+## 1. Core Legal Ontologies (Legal Layer Extensions)
 
 ### LKIF Core (Legal Knowledge Interchange Format Core)
 
@@ -20,9 +22,9 @@
 | **Relationships** | 138 |
 | **Key concepts** | Norms, acts, roles, rights, powers, deontic qualifications, legal persons, documents |
 | **License** | Open |
-| **Best for** | Upper-level legal concepts; normative reasoning (obligations, permissions, prohibitions) |
+| **Role in LawIntel** | **Legal extension layer** — normative concepts applied on top of the life ontology |
 
-**Relevance to LawIntel:** LKIF Core is the most mature foundational legal ontology. It provides the upper model for legal concepts that all domain-specific ontologies can extend. We should use LKIF Core as our **upper ontology** and extend it with Turkish legal specifics.
+**Relevance to LawIntel:** LKIF Core provides the legal vocabulary (norms, acts, roles, rights, powers) that describes how the law treats life events. It is applied **on top of** the life ontology, not as the base.
 
 **Source:** https://researchcollaborations.elsevier.com/en/publications/lkif-core-principled-ontology-development-for-the-legal-domain
 
@@ -35,8 +37,9 @@
 | **Best for** | Modeling what can happen to objects, legal roles, events and situations |
 | **Used in** | e-Court project (Dutch criminal law) |
 | **License** | Open |
+| **Role in LawIntel** | **Legal extension layer** — legal roles and events applied on top of the life ontology |
 
-**Relevance to LawIntel:** LRI-Core's four main categories map well to our top-level primitives: actors (roles), institutions (organizations), interactions (occurrences/events), and states of affairs. The Dutch criminal law application shows it works for court decision retrieval.
+**Relevance to LawIntel:** LRI-Core's categories (roles, occurrences) map to our actor/interaction primitives. Critically, LRI-Core includes **mental concepts** (anger, hatred, intent, belief) — essential for legal cases where psychological state matters. Applied as a legal extension on top of the life ontology.
 
 **Source:** https://www.dare.uva.nl/id/7527d8ca-044e-4dbf-8a66-9f25ce116b06
 
@@ -47,7 +50,7 @@
 | **Origin** | Valente & Breuker (1995, 1999) |
 | **Key concept** | Law as a control system of social behaviours |
 | **Best for** | Epistemological framework for legal reasoning; dependencies between types of knowledge |
-| **Limitation** | More of an epistemological framework than an operational ontology; limited reuse |
+| **Limitation** | More of an epistemological framework than an operational ontology |
 
 **Relevance to LawIntel:** Provides theoretical grounding but not directly usable as an operational schema. Reference only.
 
@@ -55,7 +58,7 @@
 
 ---
 
-## 2. Document & Legislation Standards
+## 2. Document & Legislation Standards (Legal Layer)
 
 ### Akoma Ntoso
 
@@ -89,7 +92,7 @@
 |-----------|-------|
 | **Origin** | CEN Workshop Agreement (2010) |
 | **Format** | XML |
-| **Purpose** | Open interchange format for legal and legislative resources |
+| **Purpose** | Open interchange format for legal resources |
 | **Best for** | Cross-system exchange of legal sources and citations |
 
 **Relevance to LawIntel:** Alternative to Akoma Ntoso for document interchange if needed.
@@ -98,7 +101,7 @@
 
 ---
 
-## 3. Legal Rule Markup
+## 3. Legal Rule Markup (Legal Layer)
 
 ### LegalRuleML (OASIS Standard 1.0, 2021)
 
@@ -111,7 +114,7 @@
 | **Relationships** | 64 |
 | **Best for** | Encoding prescriptive aspects of law; rule interchange |
 
-**Relevance to LawIntel:** Useful for encoding Turkish legal norms (TCK articles, etc.) that court decisions reference. Complements LKIF Core's normative concepts.
+**Relevance to LawIntel:** Useful for encoding Turkish legal norms (TCK articles, etc.) that court decisions reference. Complements LKIF Core's normative concepts. Applied as legal extension on top of life ontology.
 
 **Source:** https://ruleml.org/1.0/legalruleml/
 
@@ -128,7 +131,7 @@
 | **Available ontologies** | LKIF Core 1.1 (158 nodes, 138 relationships), LegalRuleML 1.0 (84 nodes, 64 relationships) |
 | **Best for** | Property graph storage in Neo4j; Cypher queries; vector + graph hybrid |
 
-**Relevance to LawIntel:** Provides ready-to-import Neo4j graph specs for LKIF Core and LegalRuleML. This is the most practical path for LawIntel since we plan to store ontology data in Neo4j.
+**Relevance to LawIntel:** Provides ready-to-import Neo4j graph specs for LKIF Core and LegalRuleML. This is the most practical path for LawIntel since we plan to store ontology data in Neo4j. These are legal extensions imported on top of the life ontology.
 
 **Source:** https://github.com/Liquid-Legal-Institute/Legal-Ontologies
 
@@ -150,42 +153,44 @@
 
 There is no widely adopted Turkish legal ontology in open standards. LawIntel will need to:
 
-1. **Adopt LKIF Core** as the upper ontology (14 modules, OWL-DL)
-2. **Extend with Turkish-specific concepts:**
-   - Turkish court structure (Sulh Ceza Mahkemesi, Asliye Ceza Mahkemesi, Bölge Adliye Mahkemesi, Yargıtay, Danıştay, AYM)
+1. **Build the life ontology from the bottom up** using ~2.6M+ documents — each document teaches the system about healthcare, medicine, finance, psychology, science, and more
+2. **Apply LKIF Core** as the legal extension layer (norms, acts, roles, rights, powers)
+3. **Extend with Turkish-specific legal concepts:**
+   - Turkish court structure (Sulh Ceza Mahkemesi, Yargıtay, Danıştay, AYM)
    - Turkish case types (dava,ักษه, itiraz, temyiz)
    - Turkish legal figures (davacı, davalı, avokat, savcı, hakim)
    - Turkish legal codes (TCK, TK, TBK, İİK, etc.)
-3. **Store in Neo4j** using the Neo4j Ontology Graph Specification format
+4. **Store in Neo4j** using the Neo4j Ontology Graph Specification format
 
 ---
 
-## 6. Recommendation: What to Use and Extend
+## 6. Recommendation: Architecture
 
 | Layer | Standard | How to Use |
 |-------|----------|------------|
-| **Upper ontology** | LKIF Core 1.1 | Base concepts: norms, acts, roles, rights, powers, deontic qualifications |
-| **Legal rules** | LegalRuleML 1.0 | Encode TCK articles and normative statements referenced in decisions |
+| **Base ontology** | **Life domains** (built from 2.6M+ documents) | Healthcare, medicine, finance, psychology, science, private life, employment, commerce, etc. |
+| **Upper ontology** | LKIF Core 1.1 | **Extension layer** — norms, acts, roles, rights, powers, deontic qualifications applied on top of life ontology |
+| **Legal rules** | LegalRuleML 1.0 | **Extension layer** — encode TCK articles and normative statements referenced in decisions |
 | **Document structure** | Akoma Ntoso | Structure court decisions and legislation for citation graph |
-| **Graph storage** | Neo4j Ontology Graph Spec | Property graph schema in Neo4j; import LKIF Core + LegalRuleML as Turtle |
-| **Query-time extraction** | TrustGraph pattern | Retrieve relevant ontology subset per query; don't flood LLM context |
+| **Legislation IDs** | ELI | Stable identifiers for Turkish legislation |
+| **Graph storage** | Neo4j Ontology Graph Spec | Property graph schema in Neo4j; life ontology as base, LKIF Core + LegalRuleML as extension |
 
-**Implementation decision:** Start with LKIF Core 1.1 + LegalRuleML 1.0 imported into Neo4j using the Neo4j Ontology Graph Specification. Extend with Turkish legal concepts as documents are processed and the LLM proposes schema adjustments.
+**Implementation decision:** Start with a minimal life ontology built from document processing. Import LKIF Core 1.1 + LegalRuleML 1.0 into Neo4j using the Neo4j Ontology Graph Specification as the legal extension layer. Extend with Turkish legal concepts and new life domain concepts as documents are processed and the LLM proposes schema adjustments.
 
 ---
 
-## 7. Files to Reference
+## 8. Files to Reference
 
 | File | Purpose |
 |------|---------|
 | `docs/ontology_search/approach.md` | Overall approach, multi-phased search, Graph-RAG integration |
-| `docs/ontology_search/ontology_schema.md` | Detailed LawIntel ontology schema (to be created) |
+| `docs/ontology_search/ontology_schema.md` | Detailed LawIntel ontology schema (life-first, legal-extensions-on-top) |
 | `docs/ontology_search/development_plan.md` | Implementation plan (to be created) |
 | `docs/semantic_search/approach.md` | Companion semantic search approach |
 
 ---
 
-## 8. References
+## 9. References
 
 - Hoekstra et al. (2009) — LKIF Core: Principled ontology development for the legal domain
 - Breuker & Winckers (2003) — LRI-Core legal core ontology

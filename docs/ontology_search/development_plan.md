@@ -26,10 +26,12 @@
 
 Production-quality multi-phased legal search combining:
 
-1. **Ontology-based search** (Neo4j graph matching)
+1. **Ontology-based search** (Neo4j graph matching on life ontology)
 2. **Vector-based search** (Qwen3-Embedding-0.6B, pgvector HNSW)
 3. **BM25-based search** (PostgreSQL FTS)
 4. **Fusion** (RRF or learned weighting)
+
+**Fundamental principle:** We are building an **ontology of life**, not a legal ontology. Legal concepts are a thin layer on top of life domains (healthcare, medicine, finance, psychology, science, etc.).
 
 ---
 
@@ -39,12 +41,12 @@ Production-quality multi-phased legal search combining:
 
 **Tasks:**
 1. Provision Neo4j instance (Docker container on VPS)
-2. Import LKIF Core 1.1 + LegalRuleML 1.0 into Neo4j using Neo4j Ontology Graph Specification (Turtle format)
-3. Create `docs/ontology_search/ontology_schema.md` ✅ done
-4. Set up Neo4j connection in Django settings
-5. Create Neo4j Docker service in `deploy/docker-compose.yml`
+2. Import LKIF Core 1.1 + LegalRuleML 1.0 into Neo4j using Neo4j Ontology Graph Specification (Turtle format) — **legal extension layer**, not the base
+3. Set up Neo4j connection in Django settings
+4. Create Neo4j Docker service in `deploy/docker-compose.yml`
+5. Create minimal life ontology schema with core domains (healthcare, finance, private_life, employment, property, commerce, technology, environment, education, government, military)
 
-**Deliverable:** Running Neo4j with base legal ontology loaded
+**Deliverable:** Running Neo4j with life ontology base + legal extensions loaded
 
 ---
 
@@ -52,14 +54,14 @@ Production-quality multi-phased legal search combining:
 
 **Tasks:**
 1. Write `backend/apps/search/ontology_extract.py`:
-   - LLM prompt template for extracting ontological representation from document
+   - LLM prompt template for extracting ontological representation from document (life-first)
    - Input: document full_text + current ontology schema
-   - Output: JSON with case_type, actors, institutions, interactions, deontic_qualifications
-   - Stop point enforcement (max 4 primitives)
+   - Output: JSON with life_domain, case_type, actors, institutions, interactions, mental_states
+   - Stop point enforcement (max 5 primitives, max N tags per category)
 2. Batch process existing documents with embeddings (~140k) to extract ontological data
-3. Store extracted ontology data in Neo4j (Document → CaseType/Actor/Institution/Interaction nodes)
+3. Store extracted ontology data in Neo4j (Document → Domain/CaseType/Actor/Institution/Interaction/MentalState nodes)
 4. Store ontology schema as `ontology_schema.json` and `ontology_schema.owl`
-5. Implement schema evolution: LLM proposes new types; human/AI validation approves
+5. Implement schema evolution: LLM proposes new life domain concepts; human/AI validation approves
 
 **Deliverable:** ~140k documents with ontological representations in Neo4j
 
@@ -71,10 +73,11 @@ Production-quality multi-phased legal search combining:
 1. Write `backend/apps/search/ontology_query.py`:
    - LLM prompt template for converting user query to ontological representation
    - Input: user query + current ontology schema
-   - Output: JSON ontological representation
+   - Output: JSON ontological representation (life_domain, case_type, actors, institutions, interactions, mental_states)
 2. Build Neo4j Cypher queries for graph matching:
-   - Exact match on case_type
-   - Partial match on actors/institutions/interactions
+   - Match on life_domain
+   - Match on case_type
+   - Partial match on actors/institutions/interactions/mental_states/domains
    - Multi-hop traversal (Actor → Interaction → Actor)
 3. Create `ontology_search(qs, q)` function in `apps/search/retrieval.py`
 4. Integrate with existing search pipeline (`search_pipeline` in retrieval.py)
@@ -177,7 +180,7 @@ Production-quality multi-phased legal search combining:
 | Schema evolution complexity | Medium | Human-in-the-loop for approvals; competency questions for auto-validation |
 | Graph query latency | Medium | Limit traversal depth; use Neo4j native indexes |
 | Multi-modal fusion tuning | Medium | A/B test different fusion strategies and weights |
-| Turkish legal vocabulary | High | Extend LKIF Core with Turkish-specific concepts; LLM proposes additions |
+| Life domain coverage | High | Start with major domains (healthcare, finance, private_life, etc.); let documents teach the system new concepts |
 
 ---
 
