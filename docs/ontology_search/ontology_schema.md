@@ -317,69 +317,120 @@ domain
 
 ---
 
-## 7. Relationships (Neo4j Schema)
+## 7. Relationships (Neo4j Graph Schema)
 
-| Relationship | From | To | Description |
-|-------------|------|-----|-------------|
-| `HAS_CASE_TYPE` | Document | CaseType | Document is of this case type |
-| `HAS_ACTOR` | Document | Actor | Document involves this actor |
-| `HAS_INSTITUTION` | Document | Institution | Document involves this institution |
-| `HAS_INTERACTION` | Document | Interaction | Document involves this interaction |
-| `INTERACTS_WITH` | Actor | Actor | Two actors are involved in same interaction |
-| `ACTOR_IN_INTERACTION` | Actor | Interaction | Actor participates in this interaction |
-| `INTERACTION_INVOLVES_INSTITUTION` | Interaction | Institution | Institution is involved in this interaction |
-| `CASE_TYPE_GOVERNED_BY` | CaseType | LegalStatute | Case type governed by this statute |
-| `HAS_DEONTIC_QUALIFICATION` | CaseType | DeonticQualification | Case type has this normative qualification |
-| `HAS_MENTAL_STATE` | Document | MentalState | Document exhibits this mental state |
-| `CITES` | Document | Document | Document cites another document |
-| `FOLLOWS` | Document | Document | Document follows/appeals another document |
+The ontology is stored as a **connected graph** in Neo4j, not as flat database records. Every concept is a node, and every semantic relationship is an edge. This enables graph traversal queries like "find all documents where Actor A interacted with Actor B through Institution C" or "find all documents where the plaintiff felt anger toward the defendant."
 
-### Neo4j Property Graph Schema (Turtle/YAML format)
+### 7.1 Node Types
 
-```yaml
-nodes:
-  Document:
-    properties: [id, title, full_text, esas_no, karar_no, court_chamber, decision_date, source]
-    constraints: [id UNIQUE]
-  CaseType:
-    properties: [name, family, tck_article]
-    constraints: [name UNIQUE]
-  Actor:
-    properties: [name, type, subtype]
-    constraints: [name UNIQUE]
-  Institution:
-    properties: [name, type, location]
-    constraints: [name UNIQUE]
-  Interaction:
-    properties: [name, type, subtype]
-    constraints: [name UNIQUE]
-  LegalStatute:
-    properties: [name, article, code]
-    constraints: [name UNIQUE]
-  DeonticQualification:
-    properties: [type, modality]
-    constraints: [type UNIQUE]
-  MentalState:
-    properties: [name, type, subtype]
-    constraints: [name UNIQUE]
-  Domain:
-    properties: [name, subdomain_of]
-    constraints: [name UNIQUE]
+| Node Label | Properties | Description |
+|------------|------------|-------------|
+| `Document` | id, title, full_text, esas_no, karar_no, court_chamber, decision_date, source | A legal document (decision, legislation) |
+| `CaseType` | name, family, tck_article | Type of legal case (criminal_insult, contract_dispute, ...) |
+| `Actor` | name, type, subtype | Person or organization involved (plaintiff, defendant, doctor, bank, ...) |
+| `Institution` | name, type, location | Organization involved (court, hospital, bank, police, ...) |
+| `Interaction` | name, type, subtype | Action or event (insult, file_lawsuit, treat, diagnose, lend, ...) |
+| `MentalState` | name, type, subtype | Mental/emotional state (anger, hatred, direct_intent, negligence, ...) |
+| `Domain` | name, subdomain_of | Life domain (healthcare, finance, private_life, employment, ...) |
+| `LegalStatute` | name, article, code | Legal statute (TCK 126, TBK article, ...) |
+| `DeonticQualification` | type, modality | Normative qualification (obligation, permission, prohibition, ...) |
 
-relationships:
-  HAS_CASE_TYPE:    (Document)-[:HAS_CASE_TYPE]->(CaseType)
-  HAS_ACTOR:        (Document)-[:HAS_ACTOR]->(Actor)
-  HAS_INSTITUTION:  (Document)-[:HAS_INSTITUTION]->(Institution)
-  HAS_INTERACTION:  (Document)-[:HAS_INTERACTION]->(Interaction)
-  INTERACTS_WITH:   (Actor)-[:INTERACTS_WITH]->(Actor)
-  ACTOR_IN:         (Actor)-[:ACTOR_IN]->(Interaction)
-  INVOLVES_INST:    (Interaction)-[:INVOLVES_INST]->(Institution)
-  GOVERNED_BY:      (CaseType)-[:GOVERNED_BY]->(LegalStatute)
-  HAS_DEONTIC:      (CaseType)-[:HAS_DEONTIC]->(DeonticQualification)
-  HAS_MENTAL_STATE: (Document)-[:HAS_MENTAL_STATE]->(MentalState)
-  HAS_DOMAIN:       (Document)-[:HAS_DOMAIN]->(Domain)
-  CITES:            (Document)-[:CITES]->(Document)
-  FOLLOWS:          (Document)-[:FOLLOWS]->(Document)
+### 7.2 Relationship Types
+
+| Relationship | From | To | Description | Example Cypher |
+|-------------|------|-----|-------------|----------------|
+| `HAS_DOMAIN` | Document | Domain | Document concerns this life domain | `(d)-[:HAS_DOMAIN]->(healthcare)` |
+| `HAS_CASE_TYPE` | Document | CaseType | Document is of this case type | `(d)-[:HAS_CASE_TYPE]->(criminal_insult)` |
+| `HAS_ACTOR` | Document | Actor | Document involves this actor | `(d)-[:HAS_ACTOR]->(plaintiff_john)` |
+| `HAS_INSTITUTION` | Document | Institution | Document involves this institution | `(d)-[:HAS_INSTITUTION]->(sulh_ceza_mahkemesi)` |
+| `HAS_INTERACTION` | Document | Interaction | Document involves this interaction | `(d)-[:HAS_INTERACTION]->(insult)` |
+| `HAS_MENTAL_STATE` | Document | MentalState | Document exhibits this mental state | `(d)-[:HAS_MENTAL_STATE]->(anger)` |
+| `ACTOR_IN` | Actor | Interaction | Actor participates in this interaction | `(plaintiff_john)-[:ACTOR_IN]->(insult)` |
+| `ACTOR_VS_ACTOR` | Actor | Actor | Two actors are in conflict/interaction | `(plaintiff_john)-[:ACTOR_VS_ACTOR]->(defendant_mary)` |
+| `INTERACTION_BY` | Interaction | Actor | Interaction performed by this actor | `(insult)-[:INTERACTION_BY]->(defendant_mary)` |
+| `INTERACTION_AGAINST` | Interaction | Actor | Interaction directed at this actor | `(insult)-[:INTERACTION_AGAINST]->(plaintiff_john)` |
+| `INTERACTION_AT` | Interaction | Institution | Interaction occurred at this institution | `(insult)-[:INTERACTION_AT]->(sulh_ceza_mahkemesi)` |
+| `CASE_TYPE_GOVERNED_BY` | CaseType | LegalStatute | Case type governed by this statute | `(criminal_insult)-[:GOVERNED_BY]->(TCK_126)` |
+| `HAS_DEONTIC` | CaseType | DeonticQualification | Case type has this normative qualification | `(criminal_insult)-[:HAS_DEONTIC]->(prohibition)` |
+| `CITES` | Document | Document | Document cites another document | `(doc_a)-[:CITES]->(doc_b)` |
+| `FOLLOWS` | Document | Document | Document follows/appeals another document | `(doc_b)-[:FOLLOWS]->(doc_a)` |
+
+### 7.3 Neo4j Property Graph Schema (Cypher)
+
+```cypher
+// Constraints for uniqueness
+CREATE CONSTRAINT document_id IF NOT EXISTS FOR (d:Document) REQUIRE d.id IS UNIQUE;
+CREATE CONSTRAINT case_type_name IF NOT EXISTS FOR (c:CaseType) REQUIRE c.name IS UNIQUE;
+CREATE CONSTRAINT actor_name IF NOT EXISTS FOR (a:Actor) REQUIRE a.name IS UNIQUE;
+CREATE CONSTRAINT institution_name IF NOT EXISTS FOR (i:Institution) REQUIRE i.name IS UNIQUE;
+CREATE CONSTRAINT interaction_name IF NOT EXISTS FOR (i:Interaction) REQUIRE i.name IS UNIQUE;
+CREATE CONSTRAINT mental_state_name IF NOT EXISTS FOR (m:MentalState) REQUIRE m.name IS UNIQUE;
+CREATE CONSTRAINT domain_name IF NOT EXISTS FOR (d:Domain) REQUIRE d.name IS UNIQUE;
+CREATE CONSTRAINT legal_statute_name IF NOT EXISTS FOR (s:LegalStatute) REQUIRE s.name IS UNIQUE;
+
+// Example: Document with full ontology graph
+// (d:Document)-[:HAS_DOMAIN]->(domain)
+// (d)-[:HAS_CASE_TYPE]->(case_type)
+// (d)-[:HAS_ACTOR]->(actor1)-[:ACTOR_IN]->(interaction)-[:ACTOR_IN]-(actor2)
+// (d)-[:HAS_INTERACTION]->(interaction)
+// (d)-[:HAS_MENTAL_STATE]->(mental_state)
+// (d)-[:HAS_INSTITUTION]->(institution)
+// (interaction)-[:INTERACTION_AT]->(institution)
+// (case_type)-[:GOVERNED_BY]->(statute)
+// (case_type)-[:HAS_DEONTIC]->(deontic)
+```
+
+### 7.4 Example Graph Pattern
+
+A complete document embedding looks like this graph:
+
+```
+(doc:Document {id: "uuid-123"})
+  -[:HAS_DOMAIN]->(:Domain {name: "private_life"})
+  -[:HAS_CASE_TYPE]->(:CaseType {name: "criminal_insult", family: "criminal_case"})
+  -[:HAS_ACTOR]->(:Actor {name: "john_doe", type: "natural_person"})
+  -[:HAS_ACTOR]->(:Actor {name: "mary_smith", type: "natural_person"})
+  -[:HAS_INTERACTION]->(:Interaction {name: "insult", type: "substantive_act"})
+  -[:HAS_MENTAL_STATE]->(:MentalState {name: "anger", type: "emotion"})
+  -[:HAS_INSTITUTION]->(:Institution {name: "sulh_ceza_mahkemesi", type: "court"})
+  -[:HAS_MENTAL_STATE]->(:MentalState {name: "direct_intent", type: "intent"})
+
+(john_doe:Actor)-[:ACTOR_IN]->(insult:Interaction)
+(mary_smith:Actor)-[:ACTOR_IN]->(insult:Interaction)
+(insult)-[:INTERACTION_BY]->(john_doe)
+(insult)-[:INTERACTION_AGAINST]->(mary_smith)
+(insult)-[:INTERACTION_AT]->(sulh_ceza_mahkemesi:Institution)
+
+(case_type)-[:GOVERNED_BY]->(:LegalStatute {name: "TCK", article: "126"})
+(case_type)-[:HAS_DEONTIC]->(:DeonticQualification {type: "prohibition", modality: "must_not"})
+```
+
+This graph structure enables multi-hop queries like:
+
+```cypher
+// Find all documents where Actor A insulted Actor B in a criminal court
+MATCH (d:Document)-[:HAS_ACTOR]->(a1:Actor {name: "john_doe"})
+MATCH (d)-[:HAS_ACTOR]->(a2:Actor {name: "mary_smith"})
+MATCH (d)-[:HAS_INTERACTION]->(i:Interaction {name: "insult"})
+MATCH (d)-[:HAS_INSTITUTION]->(inst:Institution {type: "court"})
+RETURN d
+```
+
+```cypher
+// Find all documents where someone felt anger toward someone else
+MATCH (d:Document)-[:HAS_MENTAL_STATE]->(ms:MentalState {name: "anger"})
+MATCH (d)-[:HAS_ACTOR]->(a1:Actor)
+MATCH (d)-[:HAS_ACTOR]->(a2:Actor)
+WHERE a1 <> a2
+RETURN d, a1, a2
+```
+
+```cypher
+// Find all healthcare-related documents where a doctor was negligent
+MATCH (d:Document)-[:HAS_DOMAIN]->(dom:Domain {name: "healthcare"})
+MATCH (d)-[:HAS_ACTOR]->(actor:Actor {type: "legal_professional"})
+MATCH (d)-[:HAS_MENTAL_STATE]->(ms:MentalState {name: "negligence"})
+RETURN d
 ```
 
 ---
