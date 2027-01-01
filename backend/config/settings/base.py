@@ -275,7 +275,7 @@ EMBEDDINGS_ENABLED = _env_flag('EMBEDDINGS_ENABLED', True)
 SEARCH_MIN_LOCAL_RESULTS = int(os.environ.get('SEARCH_MIN_LOCAL_RESULTS', '1'))
 # How long a search waits for the query's embedding before going ahead on
 # the lexical leg alone. A warm model answers in tens of milliseconds.
-SEARCH_QUERY_EMBED_TIMEOUT = float(os.environ.get('SEARCH_QUERY_EMBED_TIMEOUT', '4'))
+SEARCH_QUERY_EMBED_TIMEOUT = float(os.environ.get('SEARCH_QUERY_EMBED_TIMEOUT', '30'))
 # Cosine-distance cutoffs for the semantic leg. Measured with
 # multilingual-e5-small on a 112-document sample (2026-10): the best match
 # for a relevant legal question sat at 0.09–0.14, and for an unrelated one

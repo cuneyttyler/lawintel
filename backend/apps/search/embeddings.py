@@ -2,7 +2,7 @@
 
 Model: Qwen/Qwen3-Embedding-0.6B (~0.6B params) — 1024-dimensional outputs,
 32K context window. This matches the model used to generate the document
-embedding files imported from D:\lawintel\embeddings, so query and document
+embedding files imported from the embeddings directory, so query and document
 vectors live in the same space.
 
 The model and its weights are loaded lazily (first call, not import time) so
