@@ -132,9 +132,9 @@ services:
       - neo4j_import:/import
       - neo4j_plugins:/plugins
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:7474/ || exit 1"]
-      interval: 10s
-      timeout: 5s
+      test: ["CMD-SHELL", "wget -qO- --user=neo4j --password=neo4j_lawintel_2027 http://localhost:7474/ 2>&1 | grep -q neo4j_version || exit 1"]
+      interval: 15s
+      timeout: 10s
       retries: 10
     restart: unless-stopped
 
