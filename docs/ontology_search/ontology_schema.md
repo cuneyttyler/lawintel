@@ -1,24 +1,172 @@
-# LawIntel Legal Ontology Schema
+# LawIntel Legal Ontology Schema - Wikidata-Based Life Ontology
 
 **Location:** `docs/ontology_search/ontology_schema.md`
-**Status:** Design document — top-down construction with LLM-driven evolution
+**Status:** Design document — Wikidata-based life ontology with legal extensions
 **Companion:** `docs/ontology_search/approach.md`, `docs/ontology_search/legal_ontologies.md`, `docs/ontology_search/development_plan.md`
 
 ---
 
 ## 1. Design Principles
 
-1. **Top-down construction:** We start with four top-level primitives (type, institutions, actors, interactions) and let the LLM propose extensions as documents are processed.
-2. **Stop point:** Representation stops at the four primitives unless a recurring pattern justifies deeper nesting.
-3. **LKIF Core base:** Upper-level concepts from LKIF Core 1.1 (norms, acts, roles, rights, powers, deontic qualifications).
-4. **Turkish legal specifics:** Turkish court structure, case types, legal figures, and codes (TCK, TK, TBK, İİK).
-5. **Evolvable schema:** LLM proposes schema adjustments; human or automated validation approves them.
+**Fundamental principle:** Legal cases are about **life**, not just law. We build an **ontology of life** using existing standards, with legal concepts as a thin extension layer on top.
+
+### Architecture
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                    LEGAL EXTENSION LAYER                            │
+│  (LKIF Core 1.1 + LegalRuleML 1.0 - norms, acts, roles, rights)     │
+├─────────────────────────────────────────────────────────────────────┤
+│                    LIFE ONTOLOGY LAYER                              │
+│  (Wikidata Q35120 entity hierarchy + Dublin Core metadata)          │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+### Base Standards (Do Not Reinvent)
+
+| Layer | Standard | Purpose |
+|-------|----------|---------|
+| **Wikidata** | Q35120 entity, P31 instance of, P279 subclass of | Base ontology of life - all concepts |
+| **Dublin Core** | dcterms: namespace | Metadata for documents and entities |
+| **SHACL** | Shapes Constraint Language | Validation rules for ontology graphs |
+| **LKIF Core** | 158 nodes, 138 relationships | Legal extension (norms, acts, roles) |
+| **LegalRuleML** | 84 nodes, 64 relationships | Legal rules (obligations, permissions, prohibitions) |
+
+**We do NOT create our own definitions** for concepts that already exist in Wikidata, Dublin Core, or other established ontologies. We only create new definitions when a genuinely new concept is encountered that doesn't exist in any existing ontology.
 
 ---
 
-## 2. Top-Level Primitives
+## 2. Wikidata Base Ontology
 
-**Critical:** Legal cases are about life, not just law. The ontology includes a fifth primitive, **DOMAIN**, capturing the life domain of the case — healthcare, finance, private_life, employment, property, commerce, technology, environment, education, government, and more. Without the domain dimension, the ontology cannot distinguish a medical malpractice case from a financial fraud case or a family dispute.
+Wikidata's ontology is built on two fundamental properties:
+
+| Property | Wikidata ID | Purpose |
+|----------|-------------|---------|
+| `instance of` | P31 | Links an item to its class |
+| `subclass of` | P279 | Links a class to its parent class |
+
+The root entity is **Q35120 (entity)**. Everything in Wikidata is either:
+- An **item** (Q-number) - a concept/entity
+- A **property** (P-number) - a relationship between items
+
+### Top-Level Wikidata Hierarchy
+
+```
+Q35120 (entity)
+├── Q488383 (object)
+│   ├── Q11344 (substance)
+│   ├── Q273714 (tool)
+│   └── ...
+├── Q5 (human)
+│   ├── Q5976591 (occupation)
+│   └── ...
+├── Q7187 (gene)
+├── Q32951 (period of time)
+├── Q165668 (television series)
+└── ...
+```
+
+### Life Domain Coverage
+
+Wikidata covers ALL areas of life:
+- **Healthcare**: diseases, treatments, medications, hospitals, doctors, patients
+- **Finance**: banks, investments, insurance, bankruptcy, loans, currencies
+- **Psychology**: emotions, mental states, personality traits, cognitive processes
+- **Science**: scientific theories, experiments, researchers, institutions
+- **Engineering**: materials, structures, processes, technologies
+- **Private Life**: family, relationships, personal events, housing
+- **Employment**: jobs, workplaces, labor relations, occupations
+- **Property**: real estate, ownership, land, buildings
+- **Commerce**: companies, products, markets, trade
+- **Technology**: software, hardware, algorithms, networks
+- **Environment**: climate, ecosystems, pollution, geography
+- **Education**: schools, degrees, subjects, academic institutions
+- **Government**: agencies, laws, policies, officials
+- **Military**: branches, ranks, operations, equipment
+
+---
+
+## 3. Dublin Core Metadata Terms
+
+Dublin Core provides metadata properties for describing resources:
+
+| Property | Purpose |
+|----------|---------|
+| `dcterms:title` | Name of the resource |
+| `dcterms:description` | Summary of the resource |
+| `dcterms:creator` | Entity primarily responsible for making the resource |
+| `dcterms:subject` | Topic of the resource |
+| `dcterms:created` | Date of creation |
+| `dcterms:modified` | Date of modification |
+| `dcterms:type`: Nature or genre of the resource |
+| `dcterms:format`: File format, physical medium, or dimensions |
+| `dcterms:identifier`: Unambiguous reference to the resource |
+| `dcterms:language`: Language of the resource |
+| `dcterms:relation`: Related resource |
+| `dcterms:coverage`: Spatial or temporal topic |
+| `dcterms:rights`: Information about rights held |
+
+### DCMI Type Vocabulary
+
+| Type | Description |
+|------|-------------|
+| `dcmitype:Text` | A resource consisting primarily of words for reading |
+| `dcmitype:Image` | A visual representation |
+| `dcmitype:Sound` | A resource whose content is primarily audible |
+| `dcmitype:Video` | A moving image |
+| `dcmitype:Dataset` | Data in a structured format |
+| `dcmitype:Event` | An occurrence in place and time |
+| `dcmitype:Service` | A system that provides one or more functions |
+
+---
+
+## 4. SHACL Shapes for Validation
+
+SHACL defines constraints for validating RDF graphs. We use SHACL to validate that our ontology instances conform to the expected structure.
+
+### Example SHACL Shapes
+
+```turtle
+# Document shape
+ex:DocumentShape a sh:NodeShape ;
+    sh:targetClass ex:Document ;
+    sh:property [
+        sh:path ex:id ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+    ] ;
+    sh:property [
+        sh:path ex:hasDomain ;
+        sh:class ex:Domain ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+    ] ;
+    sh:property [
+        sh:path ex:hasCaseType ;
+        sh:class ex:CaseType ;
+        sh:minCount 0 ;
+        sh:maxCount 1 ;
+    ] .
+
+# Actor shape
+ex:ActorShape a sh:NodeShape ;
+    sh:targetClass ex:Actor ;
+    sh:property [
+        sh:path ex:name ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+    ] ;
+    sh:property [
+        sh:path ex:type ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+    ] .
+```
+
+---
+
+## 5. Core Primitives (Life First, Law Second)
 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
@@ -33,329 +181,147 @@
     criminal_insult  criminal_court  plaintiff       insult    healthcare
     contract_dispute prosecutor       defendant       file_lawsuit finance
     annulment_lawsuit court_of_cassation lawyer       breach_of_contract private_life
-    ...              ...             ...             ...        employment
+    ...              ...             ...             ...        medicine
 ```
 
-**Stop point:** A case representation contains exactly these five categories. No sub-roles (e.g., "plaintiff in capacity of heir"), no sub-conditions (e.g., "insult committed in public vs. private"), no deeper nesting, unless the LLM proposes and the schema evolves to include them.
+**Stop point:** A case representation contains exactly these six primitives. No deeper nesting unless the LLM proposes and the schema evolves to include them.
 
 ---
 
-## 3. Type Hierarchy (Top-Down)
+## 6. Domain Hierarchy (Life Domains - Wikidata-Based)
 
-### Level 1: Case Family
-
-```
-legal_case
-├── criminal_case
-├── civil_case
-├── administrative_case
-├── labor_case
-├── commercial_case
-├── family_case
-├── constitutional_case
-└── military_case
-```
-
-### Level 2: Case Type (examples)
-
-```
-criminal_case:
-├── insult_case              (TCK 126)
-├── theft_case               (TCK 141+)
-├── assault_case             (TCK 86+)
-├── fraud_case               (TCK 157+)
-├── homicide_case            (TCK 81+)
-├── sexual_offense_case      (TCK 102+)
-├── drug_offense_case        (TCK 188+)
-├── terrorism_case           (ATK)
-├── forgery_case             (TCK 204+)
-└── ...
-
-civil_case:
-├── contract_dispute
-├── property_dispute
-├── tort_case
-├── divorce_case
-├── custody_case
-├── inheritance_case
-├── debt_collection_case
-├── lease_dispute
-└── ...
-
-administrative_case:
-├── annulment_lawsuit        (İstıraflık)
-├── full_remedy_case         (Tam Fixleme)
-├── administrative_fine_case
-├── expropriation_case
-└── ...
-
-labor_case:
-├── dismissal_case
-├── reinstatement_case       (İşe Geçme Dava)
-├── wage_claim_case
-├── mobbing_case
-└── ...
-
-commercial_case:
-├── non_compete_case
-├── partnership_dispute
-├── bankruptcy_case
-└── ...
-
-family_case:
-├── divorce_case
-├── custody_case
-├── alimony_case
-├── guardianship_case
-└── ...
-
-constitutional_case:
-├── individual_application   (Bireysel Başvuru)
-├── norm_control_case        (Anayasa Denetimi)
-└── ...
-```
-
-### Level 3: Case Subtype (optional, schema evolution only)
-
-```
-insult_case:
-├── public_insult            (TCK 126/2 — public insult)
-├── simple_insult            (TCK 126/1 — simple insult)
-└── ...
-
-theft_case:
-├── simple_theft             (TCK 141)
-├── aggravated_theft         (TCK 142+)
-└── ...
-```
-
-*Subtypes are added only when the LLM identifies them as recurring patterns in >N processed documents.*
-
----
-
-## 4. Institution Hierarchy
-
-```
-institution
-├── court
-│   ├── sulh_ceza_mahkemesi          (Criminal Court of First Instance)
-│   ├── sulh_icra_mahkemesi          (Civil Court of First Instance)
-│   ├── asliye_ceza_mahkemesi        (Criminal Court of First Instance - Heavy)
-│   ├── asliye_icra_mahkemesi        (Civil Court of First Instance - Heavy)
-│   ├── bolge_adliye_mahkemesi       (Regional Court of Appeal)
-│   ├── yargitay                     (Court of Cassation)
-│   ├── danistay                     (Council of State)
-│   ├── aym                          (Constitutional Court)
-│   ├── ticaret_mahkemesi            (Commercial Court)
-├── prosecutor_office              (Cumhuriyet Başsavcılığı)
-├── police                         (Polis)
-├── prison                         (Cezaevi)
-├── notary                         (Noter)
-└── government_agency              (İdari Kurum)
-```
-
----
-
-## 5. Actor Hierarchy
-
-```
-actor
-├── natural_person
-│   ├── plaintiff              (davacı)
-│   ├── defendant              (davalı)
-│   ├── witness                (tanık)
-│   ├── victim                 (mağdur)
-│   ├── suspect                (şüpheli)
-│   └── accused                (sanık)
-├── legal_person
-│   ├── company                (şirket)
-│   ├── bank                   (banka)
-│   ├── government_agency      (idari kurum)
-│   ├── municipality           (belediye)
-│   └── association            (dernek)
-├── legal_professional
-│   ├── lawyer                 (avokat)
-│   ├── prosecutor             (savcı)
-│   ├── judge                  (hakim)
-│   ├── notary                 (noter)
-│   └── court_expert           (mahkeme uzmanı)
-└── ...
-```
-
----
-
-## 6. Interaction Hierarchy
-
-```
-interaction
-├── legal_action
-│   ├── file_lawsuit           (dava açma)
-│   ├── appeal                 (temyiz / itiraz)
-│   ├── counter_claim          (karşı dav)
-│   ├── intervention           (katılma)
-│   └── withdrawal             (dava geri çekme)
-├── substantive_act
-│   ├── insult                 (hakaret)
-│   ├── breach_of_contract     (sözleşme ihlali)
-│   ├── non_payment            (ödeme yapılmama)
-│   ├── assault                (saldırı)
-│   ├── theft                  (hırsızlık)
-│   ├── fraud                  (dolandırıcılık)
-│   └── ...
-├── procedural_act
-│   ├── hearing                (duruşma)
-│   ├── evidence_submission    (delil sunumu)
-│   ├── judgment               (hüküm)
-│   ├── appeal_decision        (temyiz cevabı)
-│   └── ...
-└── deontic_qualification
-    ├── obligation             (borçluluk / mükellefliyet)
-    ├── permission             (izin)
-    ├── prohibition            (yasak)
-    └── liberty_right          (serbestlik hakkı)
-
-### Mental State Hierarchy (from LRI-Core)
-
-```
-mental_state
-├── emotion
-│   ├── anger                (öfke)
-│   ├── hatred               (nefret)
-│   ├── jealousy             (kıskançlık)
-│   ├── revenge_desire       (intikam arzusu)
-│   ├── fear                 (korku)
-│   └── ...
-├── intent
-│   ├── direct_intent        (kasıt)
-│   ├── indirect_intent      (dolasık kasıt)
-│   ├── negligence           (ihmal)
-│   └── recklessness         (teessüf)
-├── belief
-│   ├── truth_belief         (doğruluk inancı)
-│   ├── mistake              (hata)
-│   └── ignorance            (bilginlikten yoksunluk)
-├── knowledge
-│   ├── actual_knowledge     (bilme)
-│   └── should_have_known    (bilmesi gerekiyormuş gibi)
-└── capacity
-    ├── mental_capacity      (zihni yetenek)
-    ├── diminished_capacity  (azaltılmış yetenek)
-    └── incapacity           (yeteneklilik yokluğu)
-```
-
-*Mental states are critical for criminal intent (TCK kasıt), tort malice, and contract capacity determinations.*
-
-### Domain Hierarchy (Life Domains)
+The domain hierarchy is built from Wikidata items. Each domain maps to a Wikidata item (Q-number).
 
 ```
 domain
-├── healthcare
-│   ├── medical_malpractice
-│   ├── patient_rights
-│   ├── hospital_liability
-│   ├── pharmaceutical_liability
+├── healthcare           → Q14482080 (medicine)
+│   ├── medical_malpractice → Q...
+│   ├── patient_rights   → Q...
+│   ├── hospital_liability → Q...
 │   └── ...
-├── finance
-│   ├── banking
-│   ├── investment
-│   ├── insurance
-│   ├── bankruptcy
-│   ├── loan_dispute
+├── finance              → Q685242 (finance)
+│   ├── banking          → Q15348312 (banking)
+│   ├── investment       → Q...
+│   ├── insurance        → Q168672 (insurance)
+│   ├── bankruptcy       → Q...
 │   └── ...
-├── private_life
-│   ├── marriage
-│   ├── divorce
-│   ├── custody
-│   ├── inheritance
-│   ├── privacy
-│   ├── reputation
+├── psychology           → Q50492 (psychology)
+│   ├── emotion          → Q24753332 (emotion)
+│   ├── anger            → Q121364 (anger)
+│   ├── hatred           → Q15799123 (hatred)
+│   ├── jealousy         → Q... (jealousy)
+│   ├── intent           → Q...
 │   └── ...
-├── employment
-│   ├── dismissal
-│   ├── wage_claim
-│   ├── workplace_harassment
+├── private_life         → Q...
+├── employment           → Q1263566 (employment)
+├── property             → Q11344 (substance/property)
+├── commerce             → Q483485 (commerce)
+├── technology           → Q175897 (technology)
+├── environment          → Q757912 (environment)
+├── education            → Q11735 (education)
+├── government           → Q47968373 (government)
+├── military             → Q7993652 (military)
+├── religion             → Q...
+│   ├── freedom_of_religion
+│   ├── blasphemy
+│   ├── religious_discrimination
+│   └── ...
+├── sports               → Q...
+│   ├── doping
+│   ├── match_fixing
+│   ├── sports_contract
+│   └── ...
+├── entertainment        → Q...
+│   ├── defamation
+│   ├── copyright
+│   ├── broadcasting
+│   └── ...
+├── transportation       → Q...
+│   ├── traffic_accident
+│   ├── driving_license
+│   ├── aviation
+│   └── maritime
+├── construction         → Q...
+│   ├── building_permit
+│   ├── construction_contract
+│   └── zoning
+├── energy               → Q...
+│   ├── electricity
+│   ├── gas
+│   ├── oil
+│   └── nuclear
+├── telecommunications    → Q...
+│   ├── phone
+│   ├── internet
+│   └── broadcasting
+├── agriculture          → Q...
+│   ├── farming
+│   ├── livestock
+│   ├── pesticides
+│   └── food_safety
+├── immigration          → Q...
+│   ├── visa
+│   ├── asylum
+│   ├── deportation
+│   └── citizenship
+├── criminal_justice     → Q...
+│   ├── arrest
+│   ├── bail
+│   ├── trial
+│   ├── sentencing
+│   └── prison
+├── civil_rights         → Q...
 │   ├── discrimination
-│   └── ...
-├── property
-│   ├── real_estate
-│   ├── lease
-│   ├── ownership
-│   ├── boundary_dispute
-│   └── ...
-├── commerce
-│   ├── contract
-│   ├── supply_chain
-│   ├── consumer_protection
-│   ├── competition
-│   └── ...
-├── technology
-│   ├── data_protection
-│   ├── intellectual_property
-│   ├── cybersecurity
-│   └── ...
-├── environment
-│   ├── pollution
-│   ├── zoning
-│   ├── natural_resources
-│   └── ...
-├── education
-│   ├── student_rights
-│   ├── accreditation
-│   └── ...
-├── government
-│   ├── administrative_act
-│   ├── public_procurement
-│   ├── regulatory_compliance
-│   └── ...
-└── military
-    ├── service_dispute
-    ├── disciplinary_action
-    └── ...
+│   ├── voting_rights
+│   └── equal_protection
+├── family_law           → Q...
+│   ├── adoption
+│   ├── surrogacy
+│   ├── domestic_violence
+│   └── child_abuse
+└── ...
 ```
-
-*Legal cases arise from all areas of life. The domain dimension is essential — without it, the ontology cannot distinguish a healthcare malpractice case from a financial fraud case or a family dispute. Each domain has its own vocabulary, standards of care, and regulatory framework that legal reasoning must account for.*
+```
 
 ---
 
-## 7. Relationships (Neo4j Graph Schema)
+## 7. Legal Layer (Thin Layer on Top)
 
-The ontology is stored as a **connected graph** in Neo4j, not as flat database records. Every concept is a node, and every semantic relationship is an edge. This enables graph traversal queries like "find all documents where Actor A interacted with Actor B through Institution C" or "find all documents where the plaintiff felt anger toward the defendant."
+```
+legal_layer
+├── case_type       (criminal_insult, contract_dispute, ...)
+├── institution     (court, prosecutor, police, ...)
+├── actor           (plaintiff, defendant, lawyer, doctor, patient, ...)
+├── interaction     (insult, file_lawsuit, treat, diagnose, lend, ...)
+├── deontic         (obligation, permission, prohibition, liberty_right)
+└── legal_statute   (TCK 126, TBK article, ...)
+```
 
-### 7.1 Node Types
+**Architecture:** The life domain (healthcare, finance, psychology, etc.) is the **base** built from Wikidata. Legal concepts (case_type, court, plaintiff, defendant) are a **thin layer** applied on top when a life event reaches the court system.
 
-| Node Label | Properties | Description |
-|------------|------------|-------------|
-| `Document` | id, title, full_text, esas_no, karar_no, court_chamber, decision_date, source | A legal document (decision, legislation) |
-| `CaseType` | name, family, tck_article | Type of legal case (criminal_insult, contract_dispute, ...) |
-| `Actor` | name, type, subtype | Person or organization involved (plaintiff, defendant, doctor, bank, ...) |
-| `Institution` | name, type, location | Organization involved (court, hospital, bank, police, ...) |
-| `Interaction` | name, type, subtype | Action or event (insult, file_lawsuit, treat, diagnose, lend, ...) |
-| `MentalState` | name, type, subtype | Mental/emotional state (anger, hatred, direct_intent, negligence, ...) |
-| `Domain` | name, subdomain_of | Life domain (healthcare, finance, private_life, employment, ...) |
-| `LegalStatute` | name, article, code | Legal statute (TCK 126, TBK article, ...) |
-| `DeonticQualification` | type, modality | Normative qualification (obligation, permission, prohibition, ...) |
+---
 
-### 7.2 Relationship Types
+## 8. Relationships (Neo4j Property Graph Schema)
 
-| Relationship | From | To | Description | Example Cypher |
-|-------------|------|-----|-------------|----------------|
-| `HAS_DOMAIN` | Document | Domain | Document concerns this life domain | `(d)-[:HAS_DOMAIN]->(healthcare)` |
-| `HAS_CASE_TYPE` | Document | CaseType | Document is of this case type | `(d)-[:HAS_CASE_TYPE]->(criminal_insult)` |
-| `HAS_ACTOR` | Document | Actor | Document involves this actor | `(d)-[:HAS_ACTOR]->(plaintiff_john)` |
-| `HAS_INSTITUTION` | Document | Institution | Document involves this institution | `(d)-[:HAS_INSTITUTION]->(sulh_ceza_mahkemesi)` |
-| `HAS_INTERACTION` | Document | Interaction | Document involves this interaction | `(d)-[:HAS_INTERACTION]->(insult)` |
-| `HAS_MENTAL_STATE` | Document | MentalState | Document exhibits this mental state | `(d)-[:HAS_MENTAL_STATE]->(anger)` |
-| `ACTOR_IN` | Actor | Interaction | Actor participates in this interaction | `(plaintiff_john)-[:ACTOR_IN]->(insult)` |
-| `ACTOR_VS_ACTOR` | Actor | Actor | Two actors are in conflict/interaction | `(plaintiff_john)-[:ACTOR_VS_ACTOR]->(defendant_mary)` |
-| `INTERACTION_BY` | Interaction | Actor | Interaction performed by this actor | `(insult)-[:INTERACTION_BY]->(defendant_mary)` |
-| `INTERACTION_AGAINST` | Interaction | Actor | Interaction directed at this actor | `(insult)-[:INTERACTION_AGAINST]->(plaintiff_john)` |
-| `INTERACTION_AT` | Interaction | Institution | Interaction occurred at this institution | `(insult)-[:INTERACTION_AT]->(sulh_ceza_mahkemesi)` |
-| `CASE_TYPE_GOVERNED_BY` | CaseType | LegalStatute | Case type governed by this statute | `(criminal_insult)-[:GOVERNED_BY]->(TCK_126)` |
-| `HAS_DEONTIC` | CaseType | DeonticQualification | Case type has this normative qualification | `(criminal_insult)-[:HAS_DEONTIC]->(prohibition)` |
-| `CITES` | Document | Document | Document cites another document | `(doc_a)-[:CITES]->(doc_b)` |
-| `FOLLOWS` | Document | Document | Document follows/appeals another document | `(doc_b)-[:FOLLOWS]->(doc_a)` |
+| Relationship | From | To | Description |
+|-------------|------|-----|-------------|
+| `HAS_DOMAIN` | Document | Domain | Document concerns this life domain (Wikidata item) |
+| `HAS_CASE_TYPE` | Document | CaseType | Document is of this case type |
+| `HAS_ACTOR` | Document | Actor | Document involves this actor |
+| `HAS_INSTITUTION` | Document | Institution | Document involves this institution |
+| `HAS_INTERACTION` | Document | Interaction | Document involves this interaction |
+| `HAS_MENTAL_STATE` | Document | MentalState | Document exhibits this mental state |
+| `INTERACTS_WITH` | Actor | Actor | Two actors are involved in same interaction |
+| `ACTOR_IN_INTERACTION` | Actor | Interaction | Actor participates in this interaction |
+| `INTERACTION_BY` | Interaction | Actor | Interaction performed by this actor |
+| `INTERACTION_AGAINST` | Interaction | Actor | Interaction directed at this actor |
+| `INTERACTION_AT` | Interaction | Institution | Interaction occurred at this institution |
+| `CASE_TYPE_GOVERNED_BY` | CaseType | LegalStatute | Case type governed by this statute |
+| `HAS_DEONTIC_QUALIFICATION` | CaseType | DeonticQualification | Case type has this normative qualification |
+| `CITES` | Document | Document | Document cites another document |
+| `FOLLOWS` | Document | Document | Document follows/appeals another document |
 
-### 7.3 Neo4j Property Graph Schema (Cypher)
+### Neo4j Property Graph Schema
 
 ```cypher
 // Constraints for uniqueness
@@ -368,69 +334,21 @@ CREATE CONSTRAINT mental_state_name IF NOT EXISTS FOR (m:MentalState) REQUIRE m.
 CREATE CONSTRAINT domain_name IF NOT EXISTS FOR (d:Domain) REQUIRE d.name IS UNIQUE;
 CREATE CONSTRAINT legal_statute_name IF NOT EXISTS FOR (s:LegalStatute) REQUIRE s.name IS UNIQUE;
 
-// Example: Document with full ontology graph
-// (d:Document)-[:HAS_DOMAIN]->(domain)
-// (d)-[:HAS_CASE_TYPE]->(case_type)
-// (d)-[:HAS_ACTOR]->(actor1)-[:ACTOR_IN]->(interaction)-[:ACTOR_IN]-(actor2)
-// (d)-[:HAS_INTERACTION]->(interaction)
-// (d)-[:HAS_MENTAL_STATE]->(mental_state)
-// (d)-[:HAS_INSTITUTION]->(institution)
+// Example graph pattern:
+// (d:Document)-[:HAS_DOMAIN]->(domain:Domain {name: "healthcare"})
+// (d)-[:HAS_CASE_TYPE]->(case_type:CaseType {name: "criminal_insult"})
+// (d)-[:HAS_ACTOR]->(actor1:Actor {name: "john_doe"})
+// (d)-[:HAS_ACTOR]->(actor2:Actor {name: "mary_smith"})
+// (d)-[:HAS_INTERACTION]->(i:Interaction {name: "insult"})
+// (d)-[:HAS_MENTAL_STATE]->(ms:MentalState {name: "anger"})
+// (d)-[:HAS_INSTITUTION]->(inst:Institution {name: "sulh_ceza_mahkemesi"})
+// (actor1)-[:ACTOR_IN]->(interaction)
+// (actor2)-[:ACTOR_IN]->(interaction)
+// (interaction)-[:INTERACTION_BY]->(actor1)
+// (interaction)-[:INTERACTION_AGAINST]->(actor2)
 // (interaction)-[:INTERACTION_AT]->(institution)
-// (case_type)-[:GOVERNED_BY]->(statute)
-// (case_type)-[:HAS_DEONTIC]->(deontic)
-```
-
-### 7.4 Example Graph Pattern
-
-A complete document embedding looks like this graph:
-
-```
-(doc:Document {id: "uuid-123"})
-  -[:HAS_DOMAIN]->(:Domain {name: "private_life"})
-  -[:HAS_CASE_TYPE]->(:CaseType {name: "criminal_insult", family: "criminal_case"})
-  -[:HAS_ACTOR]->(:Actor {name: "john_doe", type: "natural_person"})
-  -[:HAS_ACTOR]->(:Actor {name: "mary_smith", type: "natural_person"})
-  -[:HAS_INTERACTION]->(:Interaction {name: "insult", type: "substantive_act"})
-  -[:HAS_MENTAL_STATE]->(:MentalState {name: "anger", type: "emotion"})
-  -[:HAS_INSTITUTION]->(:Institution {name: "sulh_ceza_mahkemesi", type: "court"})
-  -[:HAS_MENTAL_STATE]->(:MentalState {name: "direct_intent", type: "intent"})
-
-(john_doe:Actor)-[:ACTOR_IN]->(insult:Interaction)
-(mary_smith:Actor)-[:ACTOR_IN]->(insult:Interaction)
-(insult)-[:INTERACTION_BY]->(john_doe)
-(insult)-[:INTERACTION_AGAINST]->(mary_smith)
-(insult)-[:INTERACTION_AT]->(sulh_ceza_mahkemesi:Institution)
-
-(case_type)-[:GOVERNED_BY]->(:LegalStatute {name: "TCK", article: "126"})
-(case_type)-[:HAS_DEONTIC]->(:DeonticQualification {type: "prohibition", modality: "must_not"})
-```
-
-This graph structure enables multi-hop queries like:
-
-```cypher
-// Find all documents where Actor A insulted Actor B in a criminal court
-MATCH (d:Document)-[:HAS_ACTOR]->(a1:Actor {name: "john_doe"})
-MATCH (d)-[:HAS_ACTOR]->(a2:Actor {name: "mary_smith"})
-MATCH (d)-[:HAS_INTERACTION]->(i:Interaction {name: "insult"})
-MATCH (d)-[:HAS_INSTITUTION]->(inst:Institution {type: "court"})
-RETURN d
-```
-
-```cypher
-// Find all documents where someone felt anger toward someone else
-MATCH (d:Document)-[:HAS_MENTAL_STATE]->(ms:MentalState {name: "anger"})
-MATCH (d)-[:HAS_ACTOR]->(a1:Actor)
-MATCH (d)-[:HAS_ACTOR]->(a2:Actor)
-WHERE a1 <> a2
-RETURN d, a1, a2
-```
-
-```cypher
-// Find all healthcare-related documents where a doctor was negligent
-MATCH (d:Document)-[:HAS_DOMAIN]->(dom:Domain {name: "healthcare"})
-MATCH (d)-[:HAS_ACTOR]->(actor:Actor {type: "legal_professional"})
-MATCH (d)-[:HAS_MENTAL_STATE]->(ms:MentalState {name: "negligence"})
-RETURN d
+// (case_type)-[:GOVERNED_BY]->(statute:LegalStatute {name: "TCK", article: "126"})
+// (case_type)-[:HAS_DEONTIC]->(deontic:DeonticQualification {type: "prohibition", modality: "must_not"})
 ```
 
 ---
@@ -439,67 +357,86 @@ RETURN d
 
 The ontology schema is stored in two formats:
 
-### 8.1 JSON (for LLM context)
+### 8.1 JSON-LD (for LLM context and linked data)
 
 ```json
 {
-  "version": "1.0",
-  "base_ontology": ["LKIF Core 1.1", "LRI-Core"],
-  "primitives": ["case_type", "institutions", "actors", "interactions", "mental_states", "domains"],
-  "case_types": [
-    {"name": "criminal_insult", "family": "criminal_case", "tck_article": "126"},
-    {"name": "contract_dispute", "family": "civil_case"},
-    ...
-  ],
-  "actors": [
-    {"name": "plaintiff", "type": "natural_person"},
-    {"name": "defendant", "type": "natural_person"},
-    ...
-  ],
-  "institutions": [
-    {"name": "criminal_court", "type": "court"},
-    {"name": "prosecutor_office", "type": "prosecutor"},
-    ...
-  ],
-  "interactions": [
-    {"name": "insult", "type": "substantive_act"},
-    {"name": "file_lawsuit", "type": "legal_action"},
-    ...
-  ],
-  "mental_states": [
-    {"name": "anger", "type": "emotion"},
-    {"name": "direct_intent", "type": "intent"},
-    ...
-  ],
-  "domains": [
-    {"name": "healthcare", "subdomains": ["medical_malpractice", "patient_rights", "hospital_liability"]},
-    {"name": "finance", "subdomains": ["banking", "investment", "insurance", "bankruptcy", "loan_dispute"]},
-    {"name": "private_life", "subdomains": ["marriage", "divorce", "custody", "inheritance", "privacy", "reputation"]},
-    {"name": "employment", "subdomains": ["dismissal", "wage_claim", "workplace_harassment", "discrimination"]},
-    {"name": "property", "subdomains": ["real_estate", "lease", "ownership", "boundary_dispute"]},
-    {"name": "commerce", "subdomains": ["contract", "supply_chain", "consumer_protection", "competition"]},
-    {"name": "technology", "subdomains": ["data_protection", "intellectual_property", "cybersecurity"]},
-    {"name": "environment", "subdomains": ["pollution", "zoning", "natural_resources"]},
-    {"name": "education", "subdomains": ["student_rights", "accreditation"]},
-    {"name": "government", "subdomains": ["administrative_act", "public_procurement", "regulatory_compliance"]},
-    {"name": "military", "subdomains": ["service_dispute", "disciplinary_action"]}
-  ],
-  "relationships": [...],
-  "stop_point": "type, institutions, actors, interactions, mental_states, domains",
-  "max_tags_per_category": {
-    "actors": 5,
-    "institutions": 5,
-    "interactions": 8,
-    "mental_states": 5,
-    "domains": 3
+  "@context": {
+    "ex": "http://lawintel.org/ontology#",
+    "wikidata": "http://www.wikidata.org/entity/",
+    "dcterms": "http://purl.org/dc/terms/",
+    "skos": "http://www.w3.org/2004/02/skos/core#"
   },
-  "max_total_tags": 20
+  "@graph": [
+    {
+      "@id": "ex:Domain/healthcare",
+      "@type": ["wikidata:Q14482080", "ex:Domain"],
+      "dcterms:title": "Healthcare",
+      "dcterms:description": "Medical and health-related domain"
+    },
+    {
+      "@id": "ex:MentalState/anger",
+      "@type": ["wikidata:Q121364", "ex:MentalState"],
+      "dcterms:title": "Anger",
+      "dcterms:description": "Strong feeling of annoyance, displeasure, or hostility"
+    },
+    {
+      "@id": "ex:Actor/plaintiff",
+      "@type": ["wikidata:Q5", "ex:Actor"],
+      "dcterms:title": "Plaintiff",
+      "dcterms:description": "A person who brings a case against another in a court of law"
+    }
+  ]
 }
 ```
 
-### 8.2 OWL (for formal reasoning)
+### 8.2 SHACL Shapes (for validation)
 
-The ontology is also serialized as OWL-DL for use with reasoners and SPARQL competency questions. This follows the LKIF Core 1.1 pattern of 15 modules.
+SHACL shapes define constraints for validating the ontology graph:
+
+```turtle
+# Document shape
+ex:DocumentShape a sh:NodeShape ;
+    sh:targetClass ex:Document ;
+    sh:property [
+        sh:path ex:id ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+    ] ;
+    sh:property [
+        sh:path ex:hasDomain ;
+        sh:class ex:Domain ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+    ] ;
+    sh:property [
+        sh:path ex:hasCaseType ;
+        sh:class ex:CaseType ;
+        sh:minCount 0 ;
+        sh:maxCount 1 ;
+    ] ;
+    sh:property [
+        sh:path ex:hasActor ;
+        sh:class ex:Actor ;
+        sh:minCount 0 ;
+        sh:maxCount 5 ;  # max tags per category
+    ] .
+
+# Actor shape
+ex:ActorShape a sh:NodeShape ;
+    sh:targetClass ex:Actor ;
+    sh:property [
+        sh:path ex:name ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+    ] ;
+    sh:property [
+        sh:path ex:type ;
+        sh:datatype xsd:string ;
+        sh:minCount 1 ;
+    ] .
+```
 
 ---
 
@@ -514,252 +451,117 @@ LLM processes document
               │
               ├── Store proposal in ontology_proposals table
               │
-              ├── Human review OR automated validation (SPARQL competency questions)
+              ├── Human review OR automated validation (SHACL shapes)
               │
               ├── Approved → Add to ontology_schema.json/OWL
               │
               └── Rejected → Log and skip
 ```
 
-**Stop point enforcement:** The schema evolution process must reject proposals that go deeper than four levels of nesting (type → sub-type → sub-sub-type). If a deeper pattern is genuinely needed, it must be argued as a new top-level primitive, not a sub-primitive.
+**Stop point enforcement:** The schema evolution process must reject proposals that go deeper than 5 levels of nesting. If a deeper pattern is genuinely needed, it must be argued as a new top-level primitive, not a sub-primitive.
+
+### Evolution Tracking
+
+Each document processed creates an evolution record tracking:
+- `document_id`: The document that triggered the evolution
+- `document_number`: Sequential processing number
+- `schema_version_before`: Hash of ontology_schema.json before processing
+- `schema_version_after`: Hash of ontology_schema.json after processing
+- `new_concepts`: New concepts added (domain, actor, interaction, mental_state, case_type)
+- `modified_concepts`: Existing concepts that were extended
+- `rejected_concepts`: Concepts proposed but rejected
 
 ---
 
-## 9.5 Ontology Evolution Strategy: Per-Document Tracking
+## 10. Example Ontological Representation
 
-The ontology evolves **bottom-up** as documents are processed. Each document may introduce new life domain concepts that don't exist in the current schema. To track this evolution transparently, we use the following strategy:
-
-### 9.5.1 Evolution Tracking Table
-
-Each document processed creates an evolution record:
-
-```
-ontology_evolution_log
-├── document_id (uuid)           -- the document that triggered the evolution
-├── document_number (int)        -- sequential processing number
-├── schema_version_before (text) -- hash of ontology_schema.json before processing
-├── schema_version_after (text)  -- hash of ontology_schema.json after processing
-├── new_concepts (jsonb)         -- new concepts added (domain, actor, interaction, mental_state, case_type)
-├── modified_concepts (jsonb)    -- existing concepts that were extended
-├── rejected_concepts (jsonb)    -- concepts proposed but rejected
-├── processing_timestamp (timestamptz)
-└── llm_model (text)             -- model used for extraction
-```
-
-### 9.5.2 Evolution Workflow Per Document
-
-```
-FOR EACH document:
-    1. Snapshot ontology_schema.json → schema_version_before
-    2. LLM processes document, extracts ontological representation
-    3. IF all concepts exist in schema:
-       → Store ontological data in Neo4j
-       → Record evolution with new_concepts = []
-    4. IF some concepts don't exist:
-       → LLM proposes new concept(s)
-       → Schema evolution validator evaluates proposal:
-            • Does it fit existing primitives (type, institutions, actors, interactions, mental_states, domains)?
-            • Is it a recurring pattern (>N documents)?
-            • Does it violate stop point depth?
-       → IF approved: Add to schema_version_after, store in Neo4j
-       → IF rejected: Store original document with closest matching concepts, log rejection
-    5. Save ontology_schema.json as schema_version_after
-    6. Write evolution log entry
-```
-
-### 9.5.3 Schema Versioning
-
-Each schema change creates a new version:
-
-```
-ontology_schema_versions
-├── version_id (uuid)           -- unique version identifier
-├── schema_hash (text)          -- SHA-256 of ontology_schema.json
-├── document_count (int)        -- number of documents processed at this version
-├── new_concepts_count (int)    -- how many concepts were added
-├── created_at (timestamptz)
-└── changelog (text)            -- human-readable summary of changes
-```
-
-### 9.5.4 Example Evolution Trace
-
-**Document #1:** Medical malpractice case
-```
-Before: domains = [healthcare, finance, private_life, ...]
-After:  domains = [healthcare, finance, private_life, ...] (no change)
-Log:    document_id=uuid-1, new_concepts=[], modified=[], rejected=[]
-```
-
-**Document #42:** First cyberbullying case
-```
-Before: domains = [private_life, ...], interactions = [insult, file_lawsuit, ...]
-After:  domains = [private_life, technology, ...], interactions = [insult, file_lawsuit, cyberbullying, ...]
-Log:    document_id=uuid-42, new_concepts=[technology domain, cyberbullying interaction], 
-        modified=[private_life domain], rejected=[]
-```
-
-**Document #105:** First space law case
-```
-Before: domains = [...technology, ...]
-After:  domains = [...technology, space_law, ...]
-Log:    document_id=uuid-105, new_concepts=[space_law domain], modified=[technology domain]
-```
-
-### 9.5.5 Evolution Report
-
-At any point, we can query:
-
-```sql
--- All schema changes over time
-SELECT version_id, schema_hash, document_count, new_concepts_count, created_at, changelog
-FROM ontology_schema_versions
-ORDER BY created_at;
-
--- Which document introduced which concept
-SELECT document_id, document_number, new_concepts
-FROM ontology_evolution_log
-WHERE new_concepts IS NOT NULL AND new_concepts != '[]'
-ORDER BY document_number;
-
--- Rejected concepts (for review)
-SELECT document_id, rejected_concepts, processing_timestamp
-FROM ontology_evolution_log
-WHERE rejected_concepts IS NOT NULL AND rejected_concepts != '[]'
-ORDER BY processing_timestamp DESC;
-```
-
-### 9.5.6 Evolution Rules
-
-| Rule | Description |
-|------|-------------|
-| **Max depth** | No concept deeper than 5 levels from root (domain → subdomain → ...) |
-| **Min frequency** | New concept must appear in ≥3 documents before auto-approval |
-| **No duplicates** | Same concept name cannot exist in different categories |
-| **Case-insensitive matching** | Concept names normalized to lowercase for comparison |
-| **Turkish normalization** | Turkish characters normalized (ı→i, ş→s, ğ→g, etc.) for matching |
-
----
-
-## 9. Example Ontological Representation
-
-**Document:** Danıştay 5. Daire E.2017/4613 K.2021/3041 (FETÖ membership case)
+**Document:** Medical malpractice case (healthcare domain)
 
 ```json
 {
-  "document_id": "uuid-here",
-  "case_type": {
-    "name": "membership_in_terrorist_organization",
-    "family": "criminal_case",
-    "tck_article": "314/2"
+  "@id": "ex:Document/uuid-here",
+  "@type": ["ex:Document", "dcterms:Text"],
+  "dcterms:title": "Medical Malpractice Case",
+  "ex:lifeDomain": {"@id": "wikidata:Q14482080"},
+  "ex:subdomain": "medical_malpractice",
+  "ex:caseType": {
+    "@id": "ex:CaseType/medical_negligence",
+    "ex:family": "civil_case",
+    "ex:tckArticle": "TBK 60/1"
   },
-  "actors": [
-    {"name": "prosecutor", "type": "legal_professional"},
-    {"name": "defendant", "type": "natural_person"},
-    {"name": "court", "type": "legal_professional"}
+  "ex:actors": [
+    {"@id": "ex:Actor/patient", "ex:type": "natural_person"},
+    {"@id": "ex:Actor/doctor", "ex:type": "legal_professional"},
+    {"@id": "ex:Actor/hospital", "ex:type": "legal_person"}
   ],
-  "institutions": [
-    {"name": "danistay", "type": "court"},
-    {"name": "criminal_chamber_5", "type": "court_chamber"}
+  "ex:institutions": [
+    {"@id": "ex:Institution/state_hospital", "ex:type": "healthcare_institution"},
+    {"@id": "ex:Institution/civil_court", "ex:type": "court"}
   ],
-  "interactions": [
-    {"name": "file_lawsuit", "type": "legal_action"},
-    {"name": "membership", "type": "substantive_act"},
-    {"name": "judgment", "type": "procedural_act"}
+  "ex:interactions": [
+    {"@id": "ex:Interaction/diagnose", "ex:type": "substantive_act"},
+    {"@id": "ex:Interaction/treat", "ex:type": "substantive_act"},
+    {"@id": "ex:Interaction/file_lawsuit", "ex:type": "legal_action"}
   ],
-  "mental_states": [
-    {"name": "direct_intent", "type": "intent"},
-    {"name": "hatred", "type": "emotion"}
+  "ex:mentalStates": [
+    {"@id": "ex:MentalState/negligence", "ex:type": "intent"},
+    {"@id": "ex:MentalState/trust", "ex:type": "belief"}
   ],
-  "domains": [
-    {"name": "government", "subdomains": ["public_service", "disciplinary_action"]}
+  "ex:deonticQualifications": [
+    {"ex:type": "obligation", "ex:modality": "duty_of_care"}
   ],
-  "deontic_qualifications": [
-    {"type": "prohibition", "modality": "must_not"}
-  ],
-  "stop_point": "type, institutions, actors, interactions, mental_states, domains"
-}
-```
-
-**Document:** Simple insult case (TCK 126)
-
-```json
-{
-  "document_id": "uuid-here",
-  "case_type": {
-    "name": "criminal_insult",
-    "family": "criminal_case",
-    "tck_article": "126"
+  "ex:stopPoint": "type, institutions, actors, interactions, mental_states, domains",
+  "ex:maxTagsPerCategory": {
+    "actors": 5,
+    "institutions": 5,
+    "interactions": 8,
+    "mental_states": 5,
+    "domains": 3
   },
-  "actors": [
-    {"name": "plaintiff", "type": "natural_person"},
-    {"name": "defendant", "type": "natural_person"}
-  ],
-  "institutions": [
-    {"name": "sulh_ceza_mahkemesi", "type": "court"}
-  ],
-  "interactions": [
-    {"name": "insult", "type": "substantive_act"},
-    {"name": "file_lawsuit", "type": "legal_action"},
-    {"name": "judgment", "type": "procedural_act"}
-  ],
-  "mental_states": [
-    {"name": "anger", "type": "emotion"},
-    {"name": "direct_intent", "type": "intent"}
-  ],
-  "deontic_qualifications": [
-    {"type": "prohibition", "modality": "must_not"}
-  ],
-  "stop_point": "type, institutions, actors, interactions, mental_states"
+  "ex:maxTotalTags": 20
 }
 ```
 
 ---
 
-## 10. Query Ontology Extraction
+## 11. Query Ontology Extraction
 
 When a user searches `"hakaret davaları"`, the LLM converts to:
 
 ```json
 {
-  "query_type": "case_search",
-  "case_type": "criminal_insult",
-  "actors": ["plaintiff", "defendant"],
-  "institutions": ["court"],
-  "interactions": ["insult", "file_lawsuit"],
-  "legal_basis": "TCK 126",
-  "confidence": 0.9
+  "@id": "ex:Query/query-123",
+  "@type": ["ex:Query"],
+  "ex:queryType": "case_search",
+  "ex:lifeDomain": [
+    {"@id": "wikidata:Q18238764"},
+    {"@id": "wikidata:Q483045"}
+  ],
+  "ex:caseType": "criminal_insult",
+  "ex:actors": [
+    {"@id": "ex:Actor/plaintiff"},
+    {"@id": "ex:Actor/defendant"}
+  ],
+  "ex:institutions": [
+    {"@id": "ex:Institution/court"}
+  ],
+  "ex:interactions": [
+    {"@id": "ex:Interaction/insult"},
+    {"@id": "ex:Interaction/file_lawsuit"}
+  ],
+  "ex:mentalStates": [
+    {"@id": "ex:MentalState/anger"},
+    {"@id": "ex:MentalState/direct_intent"}
+  ],
+  "ex:legalBasis": "TCK 126",
+  "ex:confidence": 0.9,
+  "ex:maxTags": 10
 }
 ```
-
-This representation is then matched against Neo4j using graph traversal (Phase 2 of the search pipeline).
-
-### Tag Limit (Max N Tags)
-
-To prevent overly broad or noisy ontology matches, the LLM is constrained to return **at most N tags per category** (default N=10). This applies to actors, institutions, interactions, and mental states. The limit:
-
-- **Prevents over-tagging** — an LLM might otherwise list every possible actor type in a complex case
-- **Keeps graph queries bounded** — Neo4j queries with too many OR conditions become slow
-- **Improves precision** — only the most salient tags are used for matching
-
-The LLM is instructed to rank tags by salience and truncate to N. The value of N is configurable per category:
-
-```json
-{
-  "max_tags_per_category": {
-    "actors": 5,
-    "institutions": 5,
-    "interactions": 8,
-    "mental_states": 5
-  },
-  "max_total_tags": 20
-}
-```
-
-If a document genuinely has more than N relevant tags in a category, the schema evolution process can propose increasing N for that category.
 
 ---
 
-## 11. Files to Create Next
+## 12. Files to Create Next
 
 | File | Purpose |
 |------|---------|
@@ -772,10 +574,12 @@ If a document genuinely has more than N relevant tags in a category, the schema 
 
 ---
 
-## 12. References
+## 13. References
 
+- Wikidata Q35120 (entity), P31 (instance of), P279 (subclass of) — Wikidata
+- Dublin Core Metadata Terms — DCMI
+- SHACL Shapes Constraint Language — W3C Recommendation
 - LKIF Core 1.1 (Hoekstra et al., 2009) — 158 nodes, 138 relationships
-- LRI-Core (Breuker & Winckers, 2003) — roles, occurrences, physical/mental/abstract concepts
 - LegalRuleML 1.0 (OASIS, 2021) — obligations, permissions, prohibitions
 - Neo4j Ontology Graph Specification — property graph schema format
 - TrustGraph Ontology RAG (2025) — retrieve relevant ontology subset per query
